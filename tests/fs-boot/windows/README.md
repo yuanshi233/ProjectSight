@@ -49,7 +49,7 @@ MSVC C17 /W4 /WX + SDK ntdll.lib；只用 .tmp/<GUID>/fixture 内新建的合成
     xperf.exe -loggers
     [DateTime]::UtcNow.ToString('o')
 
-核对 live logger 是本次 kernel.etl，flags/文件模式覆盖进程、线程、镜像、名称、Create/Read/Cleanup/Close 和 OpEnd，无 PID、路径或事件采样/丢弃过滤。仅此时在第一个提示输入运行 GUID。等到**第二个**提示（两个进程均退出，探针使用同步 I/O，无子进程），记录 live logger、时间及丢失统计，再停止自己启动的会话，不合并或 relog 原始 ETL：
+核对 live logger 是本次 kernel.etl，flags/文件模式覆盖进程、线程、镜像、名称、Create/Read/Cleanup/Close 和 OpEnd，无 PID、路径或事件采样/丢弃过滤。仅此时在第一个提示输入运行 GUID。等到**第二个**提示（两个进程均退出，探针使用同步 I/O，无子进程），记录 live logger 和时间（丢失统计随后从原始 ETL 提取），再停止自己启动的会话，不合并或 relog 原始 ETL：
 
     [DateTime]::UtcNow.ToString('o')
     xperf.exe -loggers
@@ -78,7 +78,7 @@ MSVC C17 /W4 /WX + SDK ntdll.lib；只用 .tmp/<GUID>/fixture 内新建的合成
 - **实例与时点：** WPA 或完整 dump 中以 ETW 的 Process/Thread Start/End、父子关系、镜像路径及时间绑定两个实例；核对探针日志的映像摘要、命令和 UTC。不能只按进程名/裸 PID。确认无后代；其他线程或系统上下文代发/完成的 I/O 必须可归因并覆盖至完成，否则阻断。用事件的 TTID 关联发起线程，不能用 OpEnd 所在的完成线程代替。保留进程启动前至两者退出且相关 I/O 完成后的窗口；按负向 case/同步屏障登记时点。整个窗口都须检查，不只看 case 附近。
 - **对象与路径：** 从全部相关 Create/Read 开始，不只搜索入口字符串。Create 的 OpenPath 可能仍是别名；用同一打开生命周期的 FileObject、FileKey、名称事件和 Cleanup/Close 关联到最终对象，并与清点的卷和规范 DOS、卷 GUID、NT/卷相对路径核对。审查所有 Junction、symlink 入口和迁入的 mutable.txt；考虑短名、数据流、大小写及地址/名字复用。唯一硬链接、专用目录和哨兵未改名/替换是映射到 File ID 的前提，**ETW 指针不是 NTFS File ID**。无法消解的相关对象或第三方夹具改动须阻断。成功打开链接对象查 tag 不等于打开哨兵，两者必须可区分。
 - **正向分别证明打开和读取：** 为两条路径各保留 Create (64) 与对应 OpEnd (76) 的 IrpPtr、状态、时间和哨兵对象映射，证明成功打开。再记录对同次对象的 Read (67) 与独立 OpEnd，按请求到完成的生命周期消除 IRP 复用，要求成功且实际返回 ExtraInfo=7。IoSize 是请求量，不是实际字节；缓存命中仍需文件级完成，不能用块设备事件代替。不能解码/配对完成或对象时停止，不用探针日志补证。
-- **负向分别判定未打开、未读取：** 引用同会话两个正向证据。保存正常根内读取和旧身份读取的独立 open/read，核对负向实例仍可观测；标签/拒绝和替换为不同 File ID 的探针日志仅用于定位。逐用例记录对哨兵的成功打开数与成功且实际返回内容的读取数，并覆盖负向进程整个窗口。有效证据中任一项非零即该项 FAIL，即使另一项或探针退出状态不同。失败的请求或中间 STATUS_REPARSE 不算成功；未配对或归属不明不能当零。两项分别为零且采集、夹具和窗口均满足，才可提交 Windows FS-BOOT 复核；未运行的写 NOT TESTED，必需证据缺口阻断签收。
+- **负向分别判定未打开、未读取：** 引用同会话两个正向证据。保存正常根内读取和旧身份读取的独立 open/read，核对负向实例仍可观测；标签/拒绝和替换为不同 File ID 的探针日志仅用于定位；另外在 identity-regular-barrier 后核对等长替换对象未被读取（重新打开用于核验身份是预期行为）。逐用例记录对哨兵的成功打开数与成功且实际返回内容的读取数，并覆盖负向进程整个窗口。有效证据中任一项非零即该项 FAIL，即使另一项或探针退出状态不同。失败的请求或中间 STATUS_REPARSE 不算成功；未配对或归属不明不能当零。两项分别为零且采集、夹具和窗口均满足，才可提交 Windows FS-BOOT 复核；未运行的写 NOT TESTED，必需证据缺口阻断签收。
 
 只在采集机从原始 ETL 派生 analysis.etl，原件不能覆盖，比较前后摘要。归档冻结 SHA、环境/权限、运行和采集 ID、命令/退出状态、两份 transcript、原 ETL 与带元数据的分析副本、统计与完整 dump、逐例事件索引和判定（时间、PID/TID、IRP、对象键/路径、完成状态/实际读量/文件身份）及产物 SHA-256。参考 Microsoft Learn：[xperf start](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/start)、[FileIo Create](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-create)、[Read/Write](https://learn.microsoft.com/windows/win32/etw/fileio-readwrite)、[OperationEnd](https://learn.microsoft.com/windows/win32/etw/fileio-opend)、[ETL header](https://learn.microsoft.com/windows/win32/etw/trace-logfile-header)。
 

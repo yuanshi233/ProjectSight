@@ -39,6 +39,11 @@ class T01SummaryTests(unittest.TestCase):
             copy.write_bytes((root / entries[0]["log"]).read_bytes())
             self.assertIn("raw-log identity", "\n".join(verify(version, instances,
                           entries[:-1] + [reused | {"log": copy.name}], root)))
+            path = root / entries[-1]["log"]
+            corrupt = path.read_bytes().replace(b'"exit_code": 0', b'"exit_code": false', 1)
+            path.write_bytes(corrupt)
+            updated = entries[-1] | {"sha256": hashlib.sha256(corrupt).hexdigest()}
+            self.assertIn("raw-log identity", "\n".join(verify(version, instances, entries[:-1] + [updated], root)))
 
 
 if __name__ == "__main__":

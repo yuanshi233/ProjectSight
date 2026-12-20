@@ -54,7 +54,8 @@ def verify(version, instances, entries, evidence_root):
                 errors.append(f"{key}: missing raw-log identity header")
                 continue
             fields = ("id", "version", "command", "environment", "status", "exit_code")
-            if not isinstance(identity, dict) or any(identity.get(field) != item.get(field) for field in fields):
+            if (not isinstance(identity, dict) or type(identity.get("exit_code")) is not int
+                    or any(identity.get(field) != item.get(field) for field in fields)):
                 errors.append(f"{key}: raw-log identity does not match the entry")
                 continue
             if not log.read(1):

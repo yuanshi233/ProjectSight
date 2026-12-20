@@ -148,7 +148,7 @@ fn check_bench_match(fixture: &Fixture, matcher: &Gitignore) {
 }
 
 #[test]
-#[ignore = "use scripts/measure-ignore-boot.ps1"]
+#[ignore = "use scripts/measure_ignore_boot.ps1"]
 fn measure_compile_time() -> io::Result<()> {
     let fixture = Fixture::new()?;
     let bytes = bench_input(&fixture)?;
@@ -186,13 +186,13 @@ fn measure_rss(compile_fixture: bool) -> io::Result<()> {
 }
 
 #[test]
-#[ignore = "use scripts/measure-ignore-boot.ps1"]
+#[ignore = "use scripts/measure_ignore_boot.ps1"]
 fn measure_rss_baseline() -> io::Result<()> {
     measure_rss(false)
 }
 
 #[test]
-#[ignore = "use scripts/measure-ignore-boot.ps1"]
+#[ignore = "use scripts/measure_ignore_boot.ps1"]
 fn measure_rss_compile() -> io::Result<()> {
     measure_rss(true)
 }

@@ -7,9 +7,9 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-def run(command):
+def run(command, content=None):
     print("running:", subprocess.list2cmdline(command), flush=True)
-    return subprocess.run(command, check=False).returncode
+    return subprocess.run(command, input=content, check=False).returncode
 
 
 def main():
@@ -28,13 +28,22 @@ def main():
     status = run([*prefix, "git", f"--log-opts={base}..{head}", "."])
     if status:
         return status
+    # Git log omits merge diffs by default. Also scan the actual candidate tree delta,
+    # including content introduced only by conflict resolution at a merge commit.
+    net_diff = subprocess.check_output([
+        "git", "diff", "--no-ext-diff", "--no-textconv", "--text", "--unified=0", base, head, "--",
+    ])
+    status = run([*prefix, "stdin"], net_diff)
+    if status:
+        return status
     with TemporaryDirectory(prefix="projectsight-gitleaks-") as temp:
         # Random, never-issued value matching a known rule; never commit or print it.
         marker = "".join(("gh", "p_", secrets.token_hex(18)))
         (Path(temp) / "fixture.txt").write_text(f'token = "{marker}"\n', encoding="utf-8")
         status = run([*prefix, "dir", temp])
-    if status != 19:
-        print(f"expected fixture detection (exit 19), got {status}", file=sys.stderr)
+        stdin_status = run([*prefix, "stdin"], f'+token = "{marker}"\n'.encode())
+    if status != 19 or stdin_status != 19:
+        print(f"expected fixture detection (exit 19), got dir={status}, stdin={stdin_status}", file=sys.stderr)
         return 1
     print("Isolated synthetic fixture rejected (exit 19); scan output redacted")
     return 0

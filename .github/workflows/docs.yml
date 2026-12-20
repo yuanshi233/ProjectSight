@@ -1,0 +1,43 @@
+name: Docs
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Documentation validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out PR merge tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check whitespace in the PR merge diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git --version
+          parent=$(git rev-parse --verify 'HEAD^1^{commit}')
+          if [[ "$parent" != "$BASE_SHA" ]]; then
+            echo "PR base does not match checkout's first parent: $BASE_SHA != $parent" >&2
+            exit 1
+          fi
+          git rev-parse HEAD
+          git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab diff --check "$parent" HEAD --
+
+      - name: Validate repository documentation
+        run: |
+          python3 --version
+          python3 -X utf8 -B scripts/validate_docs.py
+
+      - name: Run validator regression tests
+        run: |
+          python3 -B -m unittest discover -s scripts -p test_validate_docs.py -v

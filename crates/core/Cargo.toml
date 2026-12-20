@@ -1,0 +1,12 @@
+[package]
+name = "projectsight-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+
+[dev-dependencies]
+ignore = "=0.4.33"

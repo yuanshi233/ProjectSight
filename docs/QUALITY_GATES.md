@@ -2,7 +2,7 @@
 
 - **用途:** 唯一 Local/CI/Release 检查契约
 - **范围:** 逐任务启用；无空绿占位检查
-- **状态:** Confirmed 门禁设计；尚无 T01 工作流运行或远端保护验收证据
+- **状态:** Confirmed 门禁设计；已有 T01 开发冒烟入口，完整门禁与分支保护未获验收
 - **相关文档:** [测试](TEST_STRATEGY.md)、[依赖](DEPENDENCY_POLICY.md)
 - **同步更新:** [DoD](DEFINITION_OF_DONE.md)、[发行](RELEASE_PROCESS.md)
 
@@ -40,6 +40,10 @@
 正常汇总须按预期清单逐项关联同一最终版本的实际通过结果和原始证据，不只数通过行。缺少一个必需执行实例（如 `WEB-LINT` 只跑 ESLint）、证据不全、版本不符、实例失败、被跳过或取消，均拒绝给出 `PASS`，保留原始状态及原因；不得把必需实例改记 `N/A`。隔离输入分别保留失败、缺失（含同一行只缺一个实例）和取消的拒绝结果，不混入真实汇总。无远端权限时，前两层可形成完整本地证据；后两层仍分列，互不代签。
 
 配置采用 GitHub Actions 为已规划默认；第三方 Action 固定完整 SHA，普通 PR 只读且无发布秘密，不用 pull_request_target 执行不可信提交。Linux 快速套件与必须的平台任务分开缓存，长 fuzz/基准可定时；关键安全/数据/发布变更仍须对应回归，不能等夜间代签。必需汇总检查始终运行，路径筛选不能让未跑任务变绿。只测真实支持 feature，不盲跑所有排列。模拟多角色不算人批。
+
+[产品冒烟工作流](../.github/workflows/product-bootstrap.yml)记录当前开发命令。其汇总只判断冒烟 jobs，不代替矩阵的逐实例真实证据、原生环境、正式汇总或签收。
+
+[预期实例清单](../scripts/t01_gate_instances.json)和 `python -B scripts/t01_gate_result.py git:<SHA> <外部证据目录>/index.json` 用于逐实例汇总。索引为 JSON 数组，每项含 `id`、`version`、`command`、`environment`、`status`、`exit_code`；PASS 还需独立原始日志的相对路径 `log` 及 `sha256`；日志首行为包含上述六字段的 JSON，随后是原始输出。汇总拒绝空输出、换版本、换实例或复用日志。`command` 保留清单中的模板，实际展开的命令、工具版本和运行环境写入原始记录。快照版本按 T01 §17 核验后用 `snapshot:<SHA-256>` 绑定。汇总只检查记录完整性；平台、检查实际结果和签收另需独立核对。
 
 ## 后续启用与发行
 

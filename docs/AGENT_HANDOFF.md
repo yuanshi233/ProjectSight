@@ -2,7 +2,7 @@
 
 - **用途:** 使新代理无需历史对话启动 T01
 - **范围:** 全部实施任务，尤其 T01 入场
-- **状态:** Confirmed 交接；所有产品任务未开始
+- **状态:** Confirmed 交接；T01 工程实施中，T02–T12 未开始
 - **相关文档:** [路线](ROADMAP.md)、[实现指南](IMPLEMENTATION_GUIDE.md)
 - **同步更新:** [AGENTS](../AGENTS.md)、[待定清单](DOCUMENTATION_REVIEW.md)
 

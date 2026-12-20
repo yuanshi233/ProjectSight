@@ -6,7 +6,7 @@
 - **相关文档:** [测试](TEST_STRATEGY.md)、[路线](ROADMAP.md)
 - **同步更新:** [DoD](DEFINITION_OF_DONE.md)、[变更](CHANGELOG.md)
 
-测试 ID 是计划标识。现阶段每行状态均 **Confirmed / NOT TESTED；代码、测试及证据尚不存在**。任务完成时追加实际文件、命令、运行结果与提交；不能只改状态。任务链接中的 §15–17 给出测试、验收标准和证据槽。
+测试 ID 是计划标识；尚无正式验收通过记录。已有 [T01 开发冒烟](../.github/workflows/product-bootstrap.yml)、[Linux 夹具](../tests/fs-boot/linux/README.md)和 [Windows 夹具](../tests/fs-boot/windows/README.md)，不代替必需平台的 FS-BOOT、IGN-03 或 GATE-01 正式证据。任务完成时追加实际文件、命令、运行结果与提交；不能只改状态。任务链接中的 §15–17 给出测试、验收标准和证据槽。
 
 | 需求 ID | 设计、模块 / 接口 | 责任与计划测试 | 验收证据 |
 |---|---|---|---|

@@ -2,7 +2,7 @@
 
 - **用途:** 项目入口与现实状态
 - **范围:** 产品与阅读路径
-- **状态:** Confirmed 设计；本次仅文档；T01–T12 未实现
+- **状态:** Confirmed 设计；T01 骨架开发中，未签收
 - **相关文档:** [README.md](docs/README.md)、[AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md)、[README.md](README.md)
 - **同步更新:** [README.md](README.md)、[PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md)、[ROADMAP.md](docs/ROADMAP.md)
 
@@ -16,7 +16,7 @@ CLI 和 Desktop 共用配置、分析、存储和报告。项目访问受限；�
 
 ## 可用性
 
-目前只有工程文档，没有应用、工程骨架、可执行文件、数据库、构建配置或性能基线。实现和验证后才补充安装与可运行示例；规格命令描述未来接口。
+T01 骨架提供无 GUI 的 CLI（Rust 1.95.0，`cargo run --locked -p projectsight-cli -- --version`）和离线[桌面开发构建](apps/desktop/README.md)。版本命令通过 SQLx 内存连接查询 Core 实际链接的 SQLite 版本，不创建数据库文件；两端均不扫描项目或生成报告。没有可安装发行版或性能基线。
 
 源码许可证、版权主体、安全报告渠道和发布身份待定，不继承其他产品的许可或关联。
 

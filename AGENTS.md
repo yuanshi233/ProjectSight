@@ -2,7 +2,7 @@
 
 - **用途:** 定义代理工作约束
 - **范围:** 文档及 T01–T12
-- **状态:** Confirmed；未开始工程实现
+- **状态:** Confirmed；T01 工程实施中，未签收
 - **相关文档:** [AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md)、[QUALITY_GATES.md](docs/QUALITY_GATES.md)
 - **同步更新:** [AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md)、[CONTRIBUTING.md](docs/CONTRIBUTING.md)
 

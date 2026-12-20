@@ -2,7 +2,7 @@
 
 - **用途:** 任务顺序与依赖的权威定义
 - **范围:** 全部实施阶段
-- **状态:** Confirmed；全部任务未开始
+- **状态:** Confirmed 依赖；T01 工程实施中，T02–T12 未开始
 - **相关文档:** [IMPLEMENTATION_GUIDE.md](IMPLEMENTATION_GUIDE.md)、[AGENT_HANDOFF.md](AGENT_HANDOFF.md)
 - **同步更新:** [TRACEABILITY_MATRIX.md](TRACEABILITY_MATRIX.md)、[QUALITY_GATES.md](QUALITY_GATES.md)
 

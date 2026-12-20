@@ -1,0 +1,13 @@
+[package]
+name = "projectsight-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+sqlx = { version = "=0.9.1", default-features = false, features = ["sqlite-bundled"] }
+tokio = { version = "=1.54.2", default-features = false, features = ["rt"] }
+
+[dev-dependencies]
+ignore = "=0.4.33"

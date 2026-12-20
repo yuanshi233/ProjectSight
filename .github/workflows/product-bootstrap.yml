@@ -1,0 +1,192 @@
+name: Product bootstrap smoke
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  headless:
+    name: Core and CLI (Ubuntu development runner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain and format
+        run: |
+          rustup show
+          cargo fmt --all -- --check
+          python3 -B scripts/test_fmt_negative.py
+      - name: Check Rust adapter boundaries
+        run: |
+          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          python3 -B scripts/check_arch.py "$RUNNER_TEMP/metadata.json"
+          python3 -B scripts/test_check_arch.py
+      - name: Lint headless targets
+        run: cargo clippy --locked -p projectsight-core -p projectsight-cli --all-targets -- -D warnings
+      - name: Core and CLI unit tests
+        run: cargo test --locked -p projectsight-core -p projectsight-cli --lib --bins
+      - name: Core and CLI integration tests
+        run: cargo test --locked -p projectsight-core -p projectsight-cli --tests
+      - name: Core documentation tests
+        run: cargo test --locked -p projectsight-core --doc
+      - name: Build and query the linked runtime
+        run: |
+          cargo build --locked -p projectsight-core -p projectsight-cli
+          target/debug/projectsight --version
+      - name: Linux filesystem fixtures (hosted development only)
+        run: |
+          bash tests/fs-boot/linux/run.sh
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends strace
+          set -o pipefail
+          bash tests/fs-boot/linux/run.sh --trace-dev | tee "$RUNNER_TEMP/fs-boot-dev.log"
+          scratch=$(sed -n 's/^scratch=//p' "$RUNNER_TEMP/fs-boot-dev.log")
+          test -n "$scratch"
+          cat "$scratch/windows.tsv"
+          cat "$scratch/positive-sentinel/object-events"
+      - name: IGN-03 restricted fixture and sampling (hosted development only)
+        run: |
+          cargo test --locked -p projectsight-core --release --test ignore_boot --no-run --message-format=json > "$RUNNER_TEMP/ignore-build.jsonl"
+          bin=$(python3 -c 'import json,sys; print(next(item["executable"] for item in map(json.loads, sys.stdin) if item.get("reason") == "compiler-artifact" and item.get("executable") and item["target"]["name"] == "ignore_boot"))' < "$RUNNER_TEMP/ignore-build.jsonl")
+          "$bin" --nocapture --test-threads=1
+          pwsh -NoProfile -File scripts/measure_ignore_boot.ps1 -TestBinary "$bin"
+
+  desktop:
+    name: Desktop and web smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.0'
+          package-manager-cache: false
+      - name: Install Ubuntu webview build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+          pkg-config --modversion webkit2gtk-4.1
+      - name: Install locked web dependencies without lifecycle scripts
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          test "$(node --version)" = 'v26.13.0'
+          test "$(npm --version)" = '11.20.0'
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: ESLint
+        working-directory: apps/desktop
+        run: npm run lint
+      - name: TypeScript
+        working-directory: apps/desktop
+        run: npm run typecheck
+      - name: Web component tests
+        working-directory: apps/desktop
+        run: npm test
+      - name: Build web assets
+        working-directory: apps/desktop
+        run: npm run build
+      - name: Lint desktop
+        run: cargo clippy --locked -p projectsight-desktop --all-targets -- -D warnings
+      - name: Build native desktop executable (does not prove a GUI launch)
+        run: cargo build --locked -p projectsight-desktop
+
+  docs:
+    name: Documentation and PR diff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check whitespace against the actual PR base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test "$(git rev-parse --verify 'HEAD^1^{commit}')" = "$BASE_SHA"
+          git -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab diff --check "$BASE_SHA" HEAD --
+      - name: Validate docs and run validator regressions
+        run: |
+          python3 -B scripts/validate_docs.py
+          python3 -B - <<'PY'
+          import sys
+          import unittest
+          suite = unittest.defaultTestLoader.discover('scripts', pattern='test_validate_docs.py')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(not(result.testsRun and not result.skipped and result.wasSuccessful()))
+          PY
+
+  supply-chain:
+    name: Dependency and secret checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.0'
+          package-manager-cache: false
+      - name: Verify npm lock sources and check known vulnerabilities
+        working-directory: apps/desktop
+        run: |
+          python3 -B ../../scripts/check_npm_lock.py package-lock.json
+          npm audit --audit-level=high
+      - name: Check Rust dependency policy
+        run: |
+          bin=$(mktemp -d)
+          curl --fail --silent --show-error --location -o "$bin/deny.tgz" https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $bin/deny.tgz" | sha256sum -c -
+          tar -xzf "$bin/deny.tgz" --directory "$bin" --strip-components=1
+          rustup show
+          "$bin/cargo-deny" --locked check --show-stats
+      - name: Scan PR commits and verify isolated synthetic rejection
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          bin=$(mktemp -d)
+          curl --fail --silent --show-error --location -o "$bin/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $bin/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$bin/gitleaks.tgz" --directory "$bin" gitleaks
+          export PATH="$bin:$PATH"
+          python3 -B scripts/test_secret_range.py
+          python3 -B scripts/check_secrets.py "$BASE_SHA" HEAD
+
+  smoke-result:
+    name: Bootstrap smoke result (not GATE-01)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: ${{ always() }}
+    needs: [headless, desktop, docs, supply-chain]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Reject any unsuccessful or skipped smoke job
+        env:
+          HEADLESS: ${{ needs.headless.result }}
+          DESKTOP: ${{ needs.desktop.result }}
+          DOCS: ${{ needs.docs.result }}
+          SUPPLY_CHAIN: ${{ needs.supply-chain.result }}
+        run: |
+          python3 -B scripts/test_smoke_result.py
+          python3 -B scripts/test_t01_gate_result.py
+          python3 -B scripts/run_t01_gate_test.py
+          python3 -B scripts/smoke_result.py "headless=$HEADLESS" "desktop=$DESKTOP" "docs=$DOCS" "supply-chain=$SUPPLY_CHAIN"

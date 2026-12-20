@@ -18,4 +18,4 @@
 | P1 Parser / Dependency / Git / AI | 受限内容或授权请求 → AST 事实、依赖、Git 状态、AI Insight | 只读与显式网络边界；不改变 P0 分类，不执行仓库命令 |
 | CLI / Desktop | 用户命令、信号、IPC → Core 调用与表现 | 不直接创建 SQLite、打开任意项目路径、计算风险或发 AI 请求 |
 
-CI 用 `cargo metadata` 检查 crate 图和 Core/CLI 无 Tauri；Core 以内建可见性和窄导入检查控制边界。DTO 演化同步 Rust→TS 生成；单纯目录存在不能证明职责正确，跨端夹具和负向测试一起验收。不要为了拆分而新增 crate。
+T01 的 [crate 图检查](../scripts/check_arch.py)只覆盖现有骨架的依赖方向，未验证尚未实现的业务模块和 DTO。CI 用 `cargo metadata` 检查 crate 图和 Core/CLI 无 Tauri；Core 以内建可见性和窄导入检查控制边界。DTO 演化同步 Rust→TS 生成；单纯目录存在不能证明职责正确，跨端夹具和负向测试一起验收。不要为了拆分而新增 crate。

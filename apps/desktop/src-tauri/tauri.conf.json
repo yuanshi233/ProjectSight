@@ -1,0 +1,27 @@
+{
+  "productName": "ProjectSight",
+  "version": "0.1.0",
+  "identifier": "io.projectsight.bootstrap",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "capabilities": [
+        {
+          "identifier": "bootstrap-no-permissions",
+          "local": true,
+          "windows": ["main"],
+          "permissions": []
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.ico", "icons/icon.png"]
+  }
+}

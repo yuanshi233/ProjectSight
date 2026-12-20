@@ -1,0 +1,13 @@
+[package]
+name = "projectsight-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95.0"
+publish = false
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+
+[dependencies]
+projectsight-core = { path = "../../../crates/core" }
+tauri = { version = "=2.13.1", default-features = false, features = ["custom-protocol", "wry", "x11"] }

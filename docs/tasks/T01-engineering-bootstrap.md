@@ -16,7 +16,7 @@ T01，P0 工程、治理、工具链与平台可行性。
 
 ## 03 背景
 
-文档基线已纳入 Git 并建立私有远端。实施分支已有 [Core/CLI 骨架](../../README.zh-CN.md)、[桌面骨架](../../apps/desktop/README.md)和[产品冒烟工作流](../../.github/workflows/product-bootstrap.yml)；冒烟范围不等于完整 GATE-01，暂无真实性能基线。构建、平台安全、正式签收与远端分支保护分别取证。
+文档基线已纳入 Git 并建立私有远端；治理提供[基础文档 CI](../CONTRIBUTING.md#前置治理文档检查)。实施分支已有 [Core/CLI 骨架](../../README.zh-CN.md)、[桌面骨架](../../apps/desktop/README.md)和[产品冒烟工作流](../../.github/workflows/product-bootstrap.yml)。两类 CI 都不等于完整 GATE-01，暂无真实性能基线；平台安全、正式签收与远端分支保护分别取证。
 
 ## 04 任务范围
 

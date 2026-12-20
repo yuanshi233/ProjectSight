@@ -25,4 +25,12 @@
 
 P0 Windows 11 26H2 主验收、25H2 兼容、Ubuntu 24.04 x64；Windows 10 仅开发冒烟。P1 macOS 15+ Intel/Apple Silicon，发行前复核支持。命名层级可采用 UT/IT/CT/FS/DB/UI/PERF/FUZZ；稳定测试需求 ID 与 traceability 映射，实际路径和运行在实现后补，不能把计划测试 ID 称已存在测试。
 
-重要负向集：编码四 BOM、ignore IGN-01–07、[根外未打开且未读取](SECURITY_MODEL.md#文件访问观测证据)（各原生平台先独立验证观测有效性，再分别保存打开与读取观测）、真实 junction/reparse/symlink、对象替换/源变化、累计预算、双进程 BUSY、UI 取消传 Core、发布原子、损坏/迁移恢复、非 TTY/退出码、凭据不进输出。Coverage 只看趋势和高风险缺口，不设单一数字取代验收。
+重要负向集：编码四 BOM、ignore IGN-01–07、根外哨兵未被打开且未被读取（见下方[文件访问证据用例](#文件访问证据用例)）、真实 junction/reparse/symlink、对象替换/源变化、累计预算、双进程 BUSY、UI 取消传 Core、发布原子、损坏/迁移恢复、非 TTY/退出码、凭据不进输出。Coverage 只看趋势和高风险缺口，不设单一数字取代验收。
+
+### 文件访问证据用例
+
+按[两阶段观测契约](SECURITY_MODEL.md#文件访问观测证据)执行 [T01 FS-BOOT](tasks/T01-engineering-bootstrap.md#15-测试计划) 与 [T03 FS-01/02](tasks/T03-scanning-and-exact-duplicates.md#15-测试计划) 的适用用例。Windows、Linux 各自产生原生记录；FS-BOOT 证据不替代 T03 完整集。
+
+- 先保存正向记录：被测程序沿对应的实际访问路径打开并读取授权夹具；独立观测须分别捕获打开和读取，保留可归属的原始事件。
+- 再为每次负向运行关联有效的正向记录及观测配置，保留哨兵身份、进程及子进程、权限、采集窗口和完整性检查（含丢失或溢出状态）；分别核对根外哨兵未被打开、未被读取。仅看拒绝结果、程序日志或无事件输出都不能通过。
+- 正向缺打开或读取，或进程、窗口、权限、事件完整性不能证明覆盖时，即使负向输出为空，也不得记安全断言通过。按 [DoD](DEFINITION_OF_DONE.md#状态与签收) 保留原始状态与缺口；未执行记 `NOT TESTED`，观察到任一违例记 `FAIL`，缺必需证据则签收 `BLOCKED`。

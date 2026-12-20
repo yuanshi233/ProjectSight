@@ -25,11 +25,11 @@ def main():
         print("base must be an ancestor of head", file=sys.stderr)
         return 2
     prefix = ["gitleaks", "--no-banner", "--redact=100", "--exit-code=19"]
-    status = run([*prefix, "git", f"--log-opts={base}..{head}", "."])
+    status = run([*prefix, "git", f"--log-opts=--diff-merges=first-parent {base}..{head}", "."])
     if status:
         return status
-    # Git log omits merge diffs by default. Also scan the actual candidate tree delta,
-    # including content introduced only by conflict resolution at a merge commit.
+    # Include merge-only history even if later removed. Separately scan the actual
+    # final tree delta so admission does not rely on history traversal alone.
     net_diff = subprocess.check_output([
         "git", "diff", "--no-ext-diff", "--no-textconv", "--text", "--unified=0", base, head, "--",
     ])

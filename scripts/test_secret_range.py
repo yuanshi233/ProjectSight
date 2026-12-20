@@ -31,9 +31,14 @@ class MergeRangeTests(unittest.TestCase):
                 f"--log-opts={base}..{merge}", ".",
             ], cwd=root, capture_output=True, check=False)
             self.assertEqual(history.returncode, 0, history.stderr)
-            scan = subprocess.run([sys.executable, str(SCRIPT), base, merge], cwd=root, capture_output=True, check=False)
-            self.assertEqual(scan.returncode, 19, scan.stderr)
-            self.assertNotIn(marker.encode(), scan.stdout + scan.stderr)
+            clean_tip = git("commit-tree", tree, "-p", merge, "-m", "remove merge-only fixture")
+            self.assertEqual(git("diff", base, clean_tip), "")
+            for tip in (merge, clean_tip):
+                with self.subTest(tip=tip):
+                    scan = subprocess.run([sys.executable, str(SCRIPT), base, tip], cwd=root,
+                                          capture_output=True, check=False)
+                    self.assertEqual(scan.returncode, 19, scan.stderr)
+                    self.assertNotIn(marker.encode(), scan.stdout + scan.stderr)
 
 
 if __name__ == "__main__":

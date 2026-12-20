@@ -123,6 +123,22 @@ class ValidatorTests(unittest.TestCase):
                           'link leaves the repository: ../out.md',
                           'target is missing or untracked: docs/missing.md')
 
+    def test_nested_parentheses_in_inline_and_reference_links_are_checked(self):
+        self.mutate('README.md', lambda data: data + (
+            '\n[nested](docs/missing(one(two)).md "title")\n'
+            '[nested-reference]: docs/missing(three(four)).md\n'
+        ).encode())
+        self.expect_error('local link target is missing or untracked: docs/missing(one(two)).md',
+                          'local link target is missing or untracked: docs/missing(three(four)).md')
+
+    def test_t06_predecessor_direction_cannot_be_reversed(self):
+        self.replace('docs/ROADMAP.md', 'T05 后跨端验收', 'T05 前跨端验收')
+        self.replace('docs/tasks/T06-desktop-workflow.md', 'T04 后接真实事实', 'T04 前接真实事实')
+        self.expect_error(
+            'docs/ROADMAP.md:16: T06 phases must remain',
+            'docs/tasks/T06-desktop-workflow.md:29: T06 phases must remain',
+        )
+
     def test_required_metadata_and_key_structure_fail(self):
         self.replace('README.md', '**Scope:**', '**Not Scope:**')
         self.replace('docs/QUALITY_GATES.md', '| DOCS |', '| SKIP-DOCS |')

@@ -39,9 +39,11 @@ FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 META = re.compile(r'^- \*\*([^:*]+):\*\*\s*(.+\S|\S)\s*$')
 TASK_ID = re.compile(r'\bT[0-9]{2}(?![0-9])', re.ASCII)
 CODE = re.compile(r'(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)')
-DESTINATION = r'<([^<>\n]*)>|((?:[^\s()<>]|\([^\s()<>]*\))*)'
-LINK = re.compile(r'(?<!\\)\]\(\s*(?:' + DESTINATION + r''')(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)''')
-REFERENCE = re.compile(r'^ {0,3}\[[^\]]+\]:\s*(?:' + DESTINATION + r')')
+LINK_START = re.compile(r'(?<!\\)\]\(\s*')
+LINK_END = re.compile(r'''(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)''')
+REFERENCE_START = re.compile(r'^ {0,3}\[[^\]]+\]:\s*')
+ANGLE_DESTINATION = re.compile(r'<([^<>\n]*)>')
+ESCAPED_PAREN = re.compile(r'\\([()])')
 ANCHOR = re.compile(r'''<a\b[^>]*?\s(?:name|id)=["']([^"']+)["']''', re.I)
 ROADMAP_ROW = re.compile(r'^\| \[(T[0-9]{2})\]\(([^()]+)\) \| [^|]+ \| ([^|]+) \|$')
 
@@ -80,6 +82,31 @@ def slug(title):
     return ''.join(c for c in plain.lower().replace(' ', '-') if c.isalnum() or c in '_-')
 
 
+def link_destination(text, start):
+    """Read a single-line angle or balanced bare link destination."""
+    if text.startswith('<', start):
+        match = ANGLE_DESTINATION.match(text, start)
+        return (match[1], match.end()) if match else None
+    end, nesting = start, 0
+    while end < len(text):
+        char = text[end]
+        if char.isspace() or char in '<>':
+            break
+        if char == '\\' and end + 1 < len(text) and text[end + 1] in '()':
+            end += 2
+            continue
+        if char == '(':
+            nesting += 1
+        elif char == ')':
+            if not nesting:
+                break
+            nesting -= 1
+        end += 1
+    if nesting:
+        return None
+    return ESCAPED_PAREN.sub(r'\1', text[start:end]), end
+
+
 class Document:
     def __init__(self, text, error):
         self.lines = markdown_lines(text, error)
@@ -96,10 +123,13 @@ class Document:
         for n, line in self.lines:
             visible = CODE.sub('', line)
             self.anchors.update(ANCHOR.findall(visible))
-            definition = REFERENCE.match(visible)
-            if definition:
-                self.links.append((n, definition[1] or definition[2] or ''))
-            self.links.extend((n, m[1] or m[2] or '') for m in LINK.finditer(visible))
+            definition = REFERENCE_START.match(visible)
+            if definition and (link := link_destination(visible, definition.end())):
+                self.links.append((n, link[0]))
+            for match in LINK_START.finditer(visible):
+                link = link_destination(visible, match.end())
+                if link and LINK_END.match(visible, link[1]):
+                    self.links.append((n, link[0]))
 
     def check_structure(self, error):
         title = [h for h in self.headings if h[1] == 1]
@@ -155,10 +185,14 @@ def check_task(doc, task_id, error):
 
 def check_t06_phases(text, line, error):
     phrases = text.split('；')
-    expected = (('T02', '搭壳'), ('T04', '真实'), ('T05', '跨端验收'))
+    # These are the roadmap and task-card phrasings of the same approved ordering.
+    expected = (
+        r'T02\s+后(?:可)?搭壳(?:和IPC)?',
+        r'T04\s+后接真实(?:数据|事实)',
+        r'T05\s+(?:通过)?后(?:完成)?跨端验收',
+    )
     if len(phrases) != len(expected) or any(
-        task_sequence(phrase) != (task,) or word not in phrase
-        for phrase, (task, word) in zip(phrases, expected)
+        not re.fullmatch(pattern, phrase.strip()) for pattern, phrase in zip(expected, phrases)
     ):
         error(line, 'T06 phases must remain T02 shell / T04 real data / T05 cross-client acceptance')
 

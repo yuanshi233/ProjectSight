@@ -16,7 +16,7 @@
 | REQ-JOB-01 | [API](API_CONTRACTS.md) / token、事件与提交裁决 | [T02](tasks/T02-core-and-persistence.md) JOB-01；[T05](tasks/T05-cli-workflow.md) CLI-03；[T06](tasks/T06-desktop-workflow.md) JOB-UI | 真工人停止、释放锁、竞态裁决与终态 |
 | REQ-DB-01 | [迁移](DATABASE_MIGRATIONS.md) / SQLite 与锁 | [T02](tasks/T02-core-and-persistence.md) DB-01/02/03 | 双进程立即 BUSY；前/中/后崩溃无部分公开；旧库恢复 |
 | REQ-DB-02 | [模型](DATA_MODEL.md) / plan_prune、compact、留存 | [T02](tasks/T02-core-and-persistence.md) DB-04；[T05](tasks/T05-cli-workflow.md) CLI-05；[T07](tasks/T07-p0-validation-and-preview.md) DB-REC | 预览确认/过期不删、审计、坏库和空间恢复 |
-| REQ-FS-01 | [安全](SECURITY_MODEL.md) / 同一根能力 | [T01](tasks/T01-engineering-bootstrap.md) FS-BOOT；[T03](tasks/T03-scanning-and-exact-duplicates.md) FS-01/02 | 真 junction/reparse/symlink 与换路径；各原生平台保存[独立观测有效性](SECURITY_MODEL.md#文件访问观测证据)，分别记录打开与读取观测，证明根外未打开且未读取 |
+| REQ-FS-01 | [安全](SECURITY_MODEL.md) / 同一根能力 | [T01](tasks/T01-engineering-bootstrap.md) FS-BOOT；[T03](tasks/T03-scanning-and-exact-duplicates.md) FS-01/02 | 真 junction/reparse/symlink 与换路径；各必需原生平台的[两阶段证据](SECURITY_MODEL.md#文件访问观测证据)：同访问路径的正向有效性记录；与之绑定的负向记录分别给出打开与读取的观测，证明根外哨兵未被打开且未被读取。缺有效观测不通过 |
 | REQ-SCAN-01 | [扫描](SCANNING_ENGINE.md) / 分类与物理行 | [T03](tasks/T03-scanning-and-exact-duplicates.md) ENC-01/SCAN-01 | 四 BOM、短读、换行、null、变化与候选预算 |
 | REQ-IGN-01 | [ignore](GITIGNORE_SPEC.md) / 目录匹配 | [T03](tasks/T03-scanning-and-exact-duplicates.md) IGN-01–07；[T01](tasks/T01-engineering-bootstrap.md) 最小内存编译 | 禁源未读、BOM/否定/剪枝/深层 include、超限原子 |
 | REQ-BUD-01 | [预算](PERFORMANCE_BUDGETS.md) / 共用计量 | [T03](tasks/T03-scanning-and-exact-duplicates.md) SCAN-01；[T04](tasks/T04-rules-and-json-report.md) Finding 上限；[T07](tasks/T07-p0-validation-and-preview.md) PERF-01 | 并发预留、恰达/越界、失败不发布及实测原始数据 |
@@ -30,6 +30,15 @@
 | REQ-DEP-01 | [分析](ANALYSIS_ENGINE.md) / 依赖与 Git | [T09](tasks/T09-dependencies-and-git.md) DEP-01/02/GIT-01/NET-01 | 可溯版本和边、只读、授权数据及时效 |
 | REQ-DIFF-01 | [模型](DATA_MODEL.md)、[API](API_CONTRACTS.md) / diff、PDF/SARIF | [T10](tasks/T10-history-diff-and-reports.md) DIFF-01/SARIF-01/PDF-01 | 不把缺覆盖当修复；实际导入与 CJK PDF |
 | REQ-AI-01 | [AI 安全](AI_SECURITY.md) / Provider | [T11](tasks/T11-ai-workspace.md) AI-01–04/CT-01 | 无批零请求、脱敏、范围重批、断网不改本地事实 |
-| REQ-REL-01 | [发行](RELEASE_PROCESS.md) / 原生平台与完整性 | [T07](tasks/T07-p0-validation-and-preview.md)、[T12](tasks/T12-macos-and-release-candidate.md) REL-01/ART-01/DB-REC | [T07 内部预览](RELEASE_PROCESS.md#t07-内部预览流程)：原生、安全、恢复、性能、最终字节摘要、SBOM/许可与审查，允许未签并如实标识；[T12 正式候选](RELEASE_PROCESS.md#t12-正式发行流程)：原生、恢复、最终产物与按平台签名/公证，不未经批准公开 |
+| REQ-REL-01 | [发行](RELEASE_PROCESS.md) / 原生平台与完整性 | [T07](tasks/T07-p0-validation-and-preview.md)、[T12](tasks/T12-macos-and-release-candidate.md) REL-01/ART-01/DB-REC | 见下方[发行证据分列](#发行证据分列)，两类证据不得互相代签。 |
+
+## 发行证据分列
+
+下表是 REQ-REL-01 的计划证据，不是执行结果。
+
+| 阶段 | 验收入口 | 必需证据 |
+|---|---|---|
+| T07 内部预览 | [任务卡](tasks/T07-p0-validation-and-preview.md#16-验收标准)、[内部预览流程](RELEASE_PROCESS.md#t07-内部预览流程) | Windows/Linux 原生安装/升级/卸载、离线、安全、恢复与回滚、同环境性能、预览最终被验收字节摘要和产物清单、SPDX JSON SBOM、第三方许可、预览/变更说明和独立审查。允许未签，须如实标识，不作正式发行。 |
+| T12 正式发行候选 | [任务卡](tasks/T12-macos-and-release-candidate.md#16-验收标准)、[正式发行流程](RELEASE_PROCESS.md#t12-正式发行流程) | 三平台原生安装/升级/卸载（含 macOS 双架构）、安全、性能与恢复；按平台签名/公证后复验最终字节摘要和安装，归档产物清单、SPDX JSON SBOM、第三方许可及人工批准。未经批准不公开。 |
 
 覆盖检查以关键语义是否有测试和责任归属为准，不把需求数、文件数或未来测试数当成软件质量。测试/证据缺失不能填 Verified。

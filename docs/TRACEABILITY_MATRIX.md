@@ -30,7 +30,7 @@
 | REQ-DEP-01 | [分析](ANALYSIS_ENGINE.md) / 依赖与 Git | [T09](tasks/T09-dependencies-and-git.md) DEP-01/02/GIT-01/NET-01 | 可溯版本和边、只读、授权数据及时效 |
 | REQ-DIFF-01 | [模型](DATA_MODEL.md)、[API](API_CONTRACTS.md) / diff、PDF/SARIF | [T10](tasks/T10-history-diff-and-reports.md) DIFF-01/SARIF-01/PDF-01 | 不把缺覆盖当修复；实际导入与 CJK PDF |
 | REQ-AI-01 | [AI 安全](AI_SECURITY.md) / Provider | [T11](tasks/T11-ai-workspace.md) AI-01–04/CT-01 | 无批零请求、脱敏、范围重批、断网不改本地事实 |
-| REQ-REL-01 | [发行](RELEASE_PROCESS.md) / 原生平台与完整性 | [T07](tasks/T07-p0-validation-and-preview.md)、[T12](tasks/T12-macos-and-release-candidate.md) REL-01/ART-01/DB-REC | 见下方[发行证据分列](#发行证据分列)，两类证据不得互相代签。 |
+| REQ-REL-01 | [发行](RELEASE_PROCESS.md) / 原生平台与完整性 | [T07 测试](tasks/T07-p0-validation-and-preview.md#15-测试计划)：REL-01、ART-01、SEC-REG、DB-REC、PERF-01；[T12 测试](tasks/T12-macos-and-release-candidate.md#15-测试计划)：REL-01、ART-01、DB-REC、P0 安全回归 | 见下方[发行证据分列](#发行证据分列)，两类证据不得互相代签。 |
 
 ## 发行证据分列
 

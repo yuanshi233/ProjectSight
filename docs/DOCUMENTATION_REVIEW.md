@@ -84,11 +84,30 @@
 | 4.6 取消/发布/退出 | [已确认分支及 AC-P02/P03](#任务竞争与命令结果)、[T05 §11](tasks/T05-cli-workflow.md#11-接口与数据契约)、[T02 §11](tasks/T02-core-and-persistence.md#11-接口与数据契约) | PARTIALLY CLOSED |
 | 4.7 后续交接和签收 | [T09 §11](tasks/T09-dependencies-and-git.md#11-接口与数据契约)、[T10 §11](tasks/T10-history-diff-and-reports.md#11-接口与数据契约)、[T07 §16](tasks/T07-p0-validation-and-preview.md#16-验收标准)、[质量门禁](QUALITY_GATES.md)、[T11 §16](tasks/T11-ai-workspace.md#16-验收标准) | PARTIALLY CLOSED：T07 已澄清，AC-P04/P05 待决 |
 
+## Git 初始化后的验收契约复核
+
+本轮仅初始化本地 Git 与私有远端、修订文档并核对契约；以下 `CLOSED` 只关闭所列的文档问题，不是 T01 整体签收，也不裁决 [AC-P01–AC-P05](#实施契约待决事项)。
+
+| 问题 | 文档状态与核查入口 |
+|---|---|
+| H1 | CLOSED — [唯一 GATE-01 矩阵](QUALITY_GATES.md#t01-gate-01-必跑矩阵)和[四层证据](QUALITY_GATES.md#本地执行与远端证据)；无远端权限仍可形成真实本地汇总。任一必需实例失败、缺失或取消均不得通过。 |
+| M1 | CLOSED — [两阶段观测](SECURITY_MODEL.md#文件访问观测证据)及[用例口径](TEST_STRATEGY.md#文件访问证据用例)；Windows/Linux 各自取证。仅有空日志、mock、其他平台结果或无效观测均不能证明根外哨兵未打开且未读取。 |
+| M2 | CLOSED — [AC-P01](#ac-p01)；合并优先级不等于读取顺序，分析读取仍计累计 I/O。受影响实现前须批准入场时序及失败表。 |
+| M3 | CLOSED — [AC-P02](#ac-p02)、[AC-P03](#ac-p03)与 [T05 CLI-02](tasks/T05-cli-workflow.md#15-测试计划)；组合矩阵先批准再冻结，并核对已提交 Run 不变。 |
+| M4 | CLOSED — [T09 取证及交接](tasks/T09-dependencies-and-git.md#17-验收证据)、[T10 版本核对](tasks/T10-history-diff-and-reports.md#11-接口与数据契约)；获批与夹具证据必须属于同版，未解除 AC-P04 不签收相关交接。 |
+| M5 | CLOSED — [T07 内部预览](RELEASE_PROCESS.md#t07-内部预览流程)可未签，不免其他门禁；[T12 正式发行](RELEASE_PROCESS.md#t12-正式发行流程)单独完成签名/公证、最终字节复验、独立审查和发布授权，不能沿用 T07 通过状态。 |
+| L1 | CLOSED — [REQ-FS-01 与发行证据](TRACEABILITY_MATRIX.md#发行证据分列)区分打开与读取并分列 T07/T12。 |
+| L2 | CLOSED — [T01 正式签收与版本绑定](tasks/T01-engineering-bootstrap.md#17-验收证据)和 [T02 入场](tasks/T02-core-and-persistence.md#06-前置依赖)；脏工作区不能仅凭 SHA 签收，无 Git 须完整快照。记录缺失、授权不可验证或实际起点不匹配均阻断 T02。 |
+
+本轮核对了架构和任务依赖、原生安全、测试状态、待决边界、追溯与发行。上述反向场景仅做契约走读；未执行产品测试、原生观测、T01 工作流或分支保护拒绝路径。独立只读复审待进行，不以集成自查代签。
+
 ## 完成与验证边界
 
-文档主题与任务的完整索引见 [导航](README.md) 和 [路线](ROADMAP.md)。Implemented/Verified 属于未来工程；本次不初始化 Git、生成工程或运行产品/基准/平台测试。任务证据为计划槽，不是测试报告。质量检查记录见下节。
+文档主题与任务的完整索引见 [导航](README.md) 和 [路线](ROADMAP.md)。Implemented/Verified 属于未来工程；初版仅编写文档；本轮另行初始化本地 Git 和私有远端，仍未生成工程或运行产品、基准与平台测试。任务计划证据不是测试报告。
 
 ## 文档质量检查
+
+下表是初版文档批次的历史记录；本轮复核范围见上节。
 
 | 检查 | 结果 | 实际方法和证据 |
 |---|---|---|

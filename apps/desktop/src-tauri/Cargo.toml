@@ -9,5 +9,5 @@ publish = false
 tauri-build = "=2.8.1"
 
 [dependencies]
-projectsight-core = { path = "../../../crates/core" }
+projectsight-core = { path = "../../../crates/core", version = "=0.1.0" }
 tauri = { version = "=2.13.1", default-features = false, features = ["custom-protocol", "wry", "x11"] }

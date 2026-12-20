@@ -1,5 +1,11 @@
 # ProjectSight 桌面工程骨架（T01）
 
+- **Purpose:** Run the offline desktop scaffold
+- **Scope:** T01 development build
+- **Status:** Development smoke; not acceptance evidence
+- **Related:** [Contract](../../docs/tasks/T01-engineering-bootstrap.md)
+- **Update with:** [Contract](../../docs/tasks/T01-engineering-bootstrap.md)
+
 这是本地 WebView 启动骨架，不是产品版本。唯一窗口加载随二进制嵌入的 React 页面，没有目录选择、扫描、数据持久化或网络功能。Rust 依赖 `../../../crates/core`，但当前不调用 Core 业务接口。
 
 ## 本地命令

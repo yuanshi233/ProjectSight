@@ -17,3 +17,8 @@ allow = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+# The three unpublished workspace crates remain license-pending (PD-01).
+# Third-party Rust dependencies are still checked.
+[licenses.private]
+ignore = true

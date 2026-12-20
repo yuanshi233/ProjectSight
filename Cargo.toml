@@ -9,4 +9,4 @@ edition = "2024"
 rust-version = "1.95.0"
 
 [workspace.dependencies]
-projectsight-core = { path = "crates/core" }
+projectsight-core = { path = "crates/core", version = "=0.1.0" }

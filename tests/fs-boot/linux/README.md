@@ -1,5 +1,11 @@
 # T01 Linux 受限文件访问探针
 
+- **Purpose:** Run the Linux restricted-access fixture probe
+- **Scope:** Synthetic T01 Linux development fixtures
+- **Status:** Development smoke; not acceptance evidence
+- **Related:** [Contract](../../../docs/SECURITY_MODEL.md)
+- **Update with:** [Contract](../../../docs/SECURITY_MODEL.md)
+
 仅用于开发可行性验证；不是生产实现，不涉及 Scanner/T03，**不是可签收的 FS-BOOT 证据**。约束见 [SECURITY_MODEL](../../../docs/SECURITY_MODEL.md#原生文件系统验证矩阵)。
 
 ```sh

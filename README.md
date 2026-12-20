@@ -2,7 +2,7 @@
 
 - **Purpose:** Project entry point and status
 - **Scope:** Product and reading paths
-- **Status:** Confirmed design; documentation-only; T01–T12 not implemented
+- **Status:** Confirmed design; T01 bootstrap in development, not signed off
 - **Related:** [README.md](docs/README.md)、[AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md)、[README.zh-CN.md](README.zh-CN.md)
 - **Update with:** [README.zh-CN.md](README.zh-CN.md)、[PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md)、[ROADMAP.md](docs/ROADMAP.md)
 
@@ -16,7 +16,7 @@ CLI and Desktop share configuration, analysis, persistence and reporting. Projec
 
 ## Availability
 
-Only engineering documentation exists. There is no application, scaffold, executable, database, build configuration or performance baseline. Installation and runnable examples will be added only after implementation and validation. Specification commands describe future interfaces.
+The T01 scaffold provides a headless CLI (`cargo run --locked -p projectsight-cli -- --version`, Rust 1.95.0) and an offline [desktop development build](apps/desktop/README.md). The version command reports the SQLite library linked by Core; no database is opened. Neither entry point scans projects or produces reports. There is no installable release or performance baseline.
 
 The source license, copyright owner, security reporting channel and release identities remain pending. No license or affiliation is inherited from another product.
 

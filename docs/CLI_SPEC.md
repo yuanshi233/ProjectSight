@@ -32,7 +32,9 @@ P1 增 SARIF/PDF、`--full` 和显式 `--no-ai`；主分析始终默认不调用
 | `--quiet` / `--verbose` / `--no-color` | 不删除结果或致命错误；详细不放宽脱敏；非 TTY 自动关动画/颜色。 |
 | `--data-dir` | 同用户共享默认或 CI 独立本地目录，不改源码根。 |
 
-stdout 仅所选结果，stderr 进度/诊断；机器格式失败 stdout 空、stderr 单行机器诊断，不夹动画。输出目标先临时写再不覆盖发布，失败保留原文件与已存 Run。用户显式项目内输出从候选排除；不保证自动建立缺失父目录，精确目标行为在 T05 冻结并测试。通用机器输出规则不裁决 [AC-P03（Pending）](DOCUMENTATION_REVIEW.md#任务竞争与命令结果) 的覆盖门禁、风险阈值与导出错误组合，也不能从条款顺序导出错误优先级。T05 冻结前须取得所有者批准的组合矩阵并做黑盒验收；任何退出码或输出错误均不得改写已提交 Run。
+stdout 仅所选结果，stderr 进度/诊断；机器格式失败 stdout 空、stderr 单行机器诊断，不夹动画。输出目标先临时写再不覆盖发布，失败保留原文件与已存 Run。用户显式项目内输出从候选排除；不保证自动建立缺失父目录，精确目标行为在 T05 冻结并测试。
+
+通用机器输出规则和下表保留已确认的独立场景，不规定覆盖门禁、风险阈值和导出错误并存时的导出尝试、退出码或 stdout/stderr 内容，也不建立错误优先级。T05 冻结受影响的契约前，须取得所有者批准的 [AC-P03（Pending）组合矩阵](DOCUMENTATION_REVIEW.md#ac-p03)，并按 [T05 CLI-02](tasks/T05-cli-workflow.md#15-测试计划) 做黑盒验收。任何门禁或输出错误均不得改写已提交 Run 的状态、事实或覆盖记录。
 
 | 退出码 | 意义 |
 |---|---|
@@ -45,7 +47,7 @@ stdout 仅所选结果，stderr 进度/诊断；机器格式失败 stdout 空、
 ## 未来使用例
 
 - `projectsight scan .` 生成基础索引；`projectsight analyze . --format json` 本地全分析；`projectsight audit . --severity high` 仅过滤审计显示。
-- `projectsight audit . --format json --fail-on high --require-complete --output audit.json` 是供 CI 使用的参数组合示例；两类门禁独立判断，组合时的导出和通道行为仍按 AC-P03 待裁决。
+- `projectsight audit . --format json --fail-on high --require-complete --output audit.json` 是供 CI 使用的参数组合示例；两类门禁独立判断，组合时是否尝试导出、两通道内容和退出码仍按 [AC-P03](DOCUMENTATION_REVIEW.md#ac-p03) 待裁决。
 - `projectsight history --format json` 查询；`projectsight report <run-id> --format json --output report.json` 导出已发布历史。
 - `projectsight history prune` 先预览，再按输出摘要 `--apply`；`projectsight storage status` 看空间，`projectsight storage compact` 明确维护。
 - `projectsight config show --project .` 查看来源，`projectsight config show --config custom.toml` 验证显式配置。

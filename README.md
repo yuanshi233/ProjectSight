@@ -16,7 +16,7 @@ CLI and Desktop share configuration, analysis, persistence and reporting. Projec
 
 ## Availability
 
-The T01 scaffold provides a headless CLI (`cargo run --locked -p projectsight-cli -- --version`, Rust 1.95.0) and an offline [desktop development build](apps/desktop/README.md). The version command reports the SQLite library linked by Core; no database is opened. Neither entry point scans projects or produces reports. There is no installable release or performance baseline.
+The T01 scaffold provides a headless CLI (`cargo run --locked -p projectsight-cli -- --version`, Rust 1.95.0) and an offline [desktop development build](apps/desktop/README.md). The version command queries the bundled SQLite runtime through SQLx using an in-memory connection; it creates no database file. Neither entry point scans projects or produces reports. There is no installable release or performance baseline.
 
 The source license, copyright owner, security reporting channel and release identities remain pending. No license or affiliation is inherited from another product.
 

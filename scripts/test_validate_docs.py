@@ -25,6 +25,19 @@ class DocumentTests(unittest.TestCase):
         self.assertFalse(doc.links)
         self.assertEqual(errors, [(7, 'unclosed Markdown fence')])
 
+    def test_closed_html_comments_hide_links_and_resume_parsing(self):
+        errors = []
+        doc = Document(
+            '# Example\n<!-- [hidden](missing.md) -->\n'
+            '<!--\n[also hidden](missing.md)\n'
+            '--><!-- [adjacent](missing.md) -->[visible](present.md)\n'
+            '`<!--` and [inline example](present.md)\n'
+            '```md\n<!--\n```\n[after fence](present.md)\n',
+            lambda line, error: errors.append((line, error)),
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(doc.links, [(5, 'present.md'), (6, 'present.md'), (10, 'present.md')])
+
     def test_unicode_and_duplicate_heading_anchors(self):
         doc = Document('# 文件 Access\n## 同名\n## 同名\n<a id="custom"></a>\n', lambda line, error: self.fail(f'{line}: {error}'))
         self.assertEqual(doc.anchors, {'文件-access', '同名', '同名-1', 'custom'})
@@ -112,6 +125,18 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertRegex(result.stderr, r'docs/CHANGELOG\.md:\d+: invalid UTF-8')
         self.assertRegex(result.stderr, r'docs/ARCHITECTURE\.md:\d+: unclosed Markdown fence')
+
+    def test_unclosed_html_comment_fails_at_the_opening_line(self):
+        path = 'README.md'
+        original = (self.root / path).read_bytes()
+        self.mutate(path, lambda data: data + (
+            b'\n<!-- closed first -->\n<!--\n\n[hidden link](docs/not-exist.md)\n'
+        ))
+        result = self.run_validator()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        opening_line = original.count(b'\n') + 3
+        self.assertIn(f'{path}:{opening_line}: unclosed HTML comment', result.stderr)
+        self.assertNotIn('docs/not-exist.md', result.stderr)
 
     def test_local_target_and_anchor_fail(self):
         self.mutate('README.md', lambda data: data + (

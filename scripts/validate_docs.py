@@ -39,6 +39,7 @@ FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 META = re.compile(r'^- \*\*([^:*]+):\*\*\s*(.+\S|\S)\s*$')
 TASK_ID = re.compile(r'\bT[0-9]{2}(?![0-9])', re.ASCII)
 CODE = re.compile(r'(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)')
+COMMENT_OR_CODE = re.compile(r'<!--|' + CODE.pattern)
 LINK_START = re.compile(r'(?<!\\)\]\(\s*')
 LINK_END = re.compile(r'''(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)''')
 REFERENCE_START = re.compile(r'^ {0,3}\[[^\]]+\]:\s*')
@@ -51,7 +52,7 @@ ROADMAP_ROW = re.compile(r'^\| \[(T[0-9]{2})\]\(([^()]+)\) \| [^|]+ \| ([^|]+) \
 def markdown_lines(text, error):
     """Return numbered prose lines, excluding block fences and HTML comments."""
     fence = None
-    comment = False
+    comment_line = None
     prose = []
     for line_no, line in enumerate(text.splitlines(), 1):
         match = FENCE.match(line)
@@ -59,21 +60,29 @@ def markdown_lines(text, error):
             if match and match[1][0] == fence[0][0] and len(match[1]) >= len(fence[0]) and not match[2].strip():
                 fence = None
             continue
-        if not comment and match and (match[1][0] == '~' or '`' not in match[2]):
+        if comment_line is None and match and (match[1][0] == '~' or '`' not in match[2]):
             fence = (match[1], line_no)
             continue
         visible = ''
         while line:
-            before, marker, after = line.partition('-->' if comment else '<!--')
-            if not comment:
-                visible += before
-            if not marker:
+            if comment_line is not None:
+                _, marker, line = line.partition('-->')
+                if not marker:
+                    break
+                comment_line = None
+                continue
+            opening = next((m for m in COMMENT_OR_CODE.finditer(line) if m[0] == '<!--'), None)
+            if opening is None:
+                visible += line
                 break
-            comment = not comment
-            line = after
+            visible += line[:opening.start()]
+            comment_line = line_no
+            line = line[opening.end():]
         prose.append((line_no, visible))
     if fence:
         error(fence[1], 'unclosed Markdown fence')
+    if comment_line is not None:
+        error(comment_line, 'unclosed HTML comment')
     return prose
 
 

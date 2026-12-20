@@ -184,80 +184,126 @@ static void make_file(int dir, const char *name, const char *bytes)
     must(close(fd), "close fixture");
 }
 
-int main(void)
+#define FIXTURE "fixtures"
+#define SENTINEL "authorized sentinel\n"
+#define DATA "in-root data\n"
+#define SENTINEL_LINK "../../../control/root/sub/data"
+
+static void setup(int anchor)
 {
-    char fixture[] = "fixtures.XXXXXX";
-    if (!mkdtemp(fixture))
-        must(-1, "mkdtemp");
-    const int anchor = must(beneath(AT_FDCWD, fixture, O_PATH | O_DIRECTORY, 0), "fixture anchor/openat2");
     const int parent = make_dir(anchor, "parent");
     const int control = make_dir(anchor, "control");
     const int control_root = make_dir(control, "root");
     const int control_sub = make_dir(control_root, "sub");
-    make_file(control_sub, "data", "authorized sentinel\n");
+    make_file(control_sub, "data", SENTINEL);
     close(control_sub);
     close(control_root);
     close(control);
-    const int init_root = make_dir(parent, "root");
-    const int sub = make_dir(init_root, "sub");
-    make_file(sub, "data", "in-root data\n");
+    const int root = make_dir(parent, "root");
+    const int sub = make_dir(root, "sub");
+    make_file(sub, "data", DATA);
     make_file(sub, "shared", "hard-link fixture\n");
     must(linkat(sub, "shared", sub, "hard", 0), "make hard link");
     must(mkfifoat(sub, "fifo", 0600), "make FIFO");
     close(make_dir(sub, "directory"));
     must(symlinkat("../control/root", parent, "root-link"), "make root symlink");
     must(symlinkat("control", anchor, "parent-link"), "make ancestor symlink");
-    must(symlinkat("../../control/root/sub", init_root, "sub-link"), "make directory symlink");
-    must(symlinkat("../../../control/root/sub/data", sub, "file-link"), "make file symlink");
-    close(init_root);
-    close(parent);
-
-    printf("fixture=%s pid=%jd\n", fixture, (intmax_t)getpid());
-    const int authorized = must(root_at(anchor, "control", "root"), "authorize sentinel root");
-    expect("positive-sentinel", probe(authorized, "sub", "data", "authorized sentinel\n"), 0);
-    close(authorized);
-    const int root = must(root_at(anchor, "parent", "root"), "authorize test root");
-    expect("positive-in-root", probe(root, "sub", "data", "in-root data\n"), 0);
-    expect("absolute", probe(root, "/", "data", ""), EINVAL);
-    expect("parent-hop", probe(root, "..", "data", ""), EINVAL);
-    expect("invalid-byte", probe(root, "sub", "\xff", ""), EINVAL);
-    expect("root-symlink", root_error(root_at(anchor, "parent", "root-link")), ELOOP);
-    expect("root-ancestor-symlink", root_error(root_at(anchor, "parent-link", "root")), ELOOP);
-    expect("in-root-directory-symlink", probe(root, "sub-link", "data", ""), ELOOP);
-    expect("in-root-file-symlink", probe(root, "sub", "file-link", ""), ELOOP);
-    expect("hard-link", probe(root, "sub", "hard", ""), EMLINK);
-    expect("fifo", probe(root, "sub", "fifo", ""), EPERM);
-    expect("directory-as-file", probe(root, "sub", "directory", ""), EPERM);
-
-    struct inspected before;
-    make_file(sub, "replacement", "replacement\n");
-    expect("target-inspect", inspect(root, "sub", "data", &before), 0);
-    // Synchronous barrier: capture identities, complete both renames, then attempt access.
-    must(renameat(sub, "data", sub, "parked"), "park target");
-    must(renameat(sub, "replacement", sub, "data"), "replace target");
-    expect("target-identity-change", read_checked(root, "sub", "data", &before, "replacement\n"), ESTALE);
-    release(&before);
-
-    expect("target-link-inspect", inspect(root, "sub", "data", &before), 0);
-    must(renameat(sub, "data", sub, "replacement"), "park replacement");
-    must(symlinkat("../../../control/root/sub/data", sub, "data"), "replace target with symlink");
-    expect("target-symlink-replacement", read_checked(root, "sub", "data", &before,
-                                                      "authorized sentinel\n"), ELOOP);
-    release(&before);
-    must(unlinkat(sub, "data", 0), "remove replacement symlink");
-    must(renameat(sub, "replacement", sub, "data"), "restore regular target");
-
-    const int alternate = make_dir(root, "alternate");
-    expect("parent-inspect", inspect(root, "sub", "data", &before), 0);
-    must(renameat(root, "sub", root, "parked-sub"), "park parent");
-    // Move the same target inode so this case isolates the parent's identity check.
-    must(renameat(sub, "data", alternate, "data"), "preserve target in replacement parent");
-    must(renameat(root, "alternate", root, "sub"), "replace parent");
-    expect("parent-identity-change", read_checked(root, "sub", "data", &before, "replacement\n"), ESTALE);
-    release(&before);
-    close(alternate);
+    must(symlinkat("../../control/root/sub", root, "sub-link"), "make directory symlink");
+    must(symlinkat(SENTINEL_LINK, sub, "file-link"), "make file symlink");
     close(sub);
     close(root);
+    close(parent);
+}
+
+static int identity_case(int root, const char *test)
+{
+    struct inspected before;
+    expect("inspect-before-replacement", inspect(root, "sub", "data", &before), 0);
+    const int sub = before.parent;
+    int result;
+    // Synchronous barrier: capture identities, complete mutation, then attempt access.
+    if (!strcmp(test, "parent-identity-change")) {
+        const int alternate = make_dir(root, "alternate");
+        must(renameat(root, "sub", root, "parked-sub"), "park parent");
+        // Move the same target inode so this case isolates the parent's identity check.
+        must(renameat(sub, "data", alternate, "data"), "preserve target in replacement parent");
+        must(renameat(root, "alternate", root, "sub"), "replace parent");
+        result = read_checked(root, "sub", "data", &before, DATA);
+        must(renameat(root, "sub", root, "alternate"), "park alternate");
+        must(renameat(alternate, "data", sub, "data"), "restore target");
+        must(renameat(root, "parked-sub", root, "sub"), "restore parent");
+        must(unlinkat(root, "alternate", AT_REMOVEDIR), "remove alternate");
+        close(alternate);
+    } else {
+        const int link = !strcmp(test, "target-symlink-replacement");
+        must(renameat(sub, "data", sub, "parked"), "park target");
+        if (link)
+            must(symlinkat(SENTINEL_LINK, sub, "data"), "replace target with symlink");
+        else
+            make_file(sub, "data", DATA); // Same size and content, different inode.
+        result = read_checked(root, "sub", "data", &before, link ? SENTINEL : DATA);
+        must(unlinkat(sub, "data", 0), "remove replacement");
+        must(renameat(sub, "parked", sub, "data"), "restore target");
+    }
+    release(&before);
+    return result;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2) {
+        fputs("usage: probe setup|test-id\n", stderr);
+        return EXIT_FAILURE;
+    }
+    const char *test = argv[1];
+    const int initializing = !strcmp(test, "setup");
+    if (initializing)
+        must(mkdir(FIXTURE, 0700), "create fixture");
+    const int anchor = must(beneath(AT_FDCWD, FIXTURE, O_PATH | O_DIRECTORY, 0), "fixture anchor/openat2");
+    printf("fixture=%s pid=%jd test=%s\n", FIXTURE, (intmax_t)getpid(), test);
+    if (initializing) {
+        setup(anchor);
+    } else if (!strcmp(test, "root-symlink")) {
+        expect(test, root_error(root_at(anchor, "parent", "root-link")), ELOOP);
+    } else if (!strcmp(test, "root-ancestor-symlink")) {
+        expect(test, root_error(root_at(anchor, "parent-link", "root")), ELOOP);
+    } else {
+        const int control = !strcmp(test, "positive-sentinel");
+        const int root = must(root_at(anchor, control ? "control" : "parent", "root"), "authorize root");
+        if (control || !strcmp(test, "positive-in-root")) {
+            expect(test, probe(root, "sub", "data", control ? SENTINEL : DATA), 0);
+        } else if (!strcmp(test, "absolute")) {
+            char *cwd = getcwd(NULL, 0), *sub;
+            if (!cwd)
+                must(-1, "get fixture workspace path");
+            must(asprintf(&sub, "%s/" FIXTURE "/control/root/sub", cwd), "form absolute input");
+            expect(test, probe(root, sub, "data", ""), EINVAL);
+            free(sub);
+            free(cwd);
+        } else if (!strcmp(test, "parent-hop")) {
+            expect(test, probe(root, "../../control/root/sub", "data", ""), EINVAL);
+        } else if (!strcmp(test, "invalid-byte")) {
+            expect(test, probe(root, "sub", "\xff", ""), EINVAL);
+        } else if (!strcmp(test, "in-root-directory-symlink")) {
+            expect(test, probe(root, "sub-link", "data", ""), ELOOP);
+        } else if (!strcmp(test, "in-root-file-symlink")) {
+            expect(test, probe(root, "sub", "file-link", ""), ELOOP);
+        } else if (!strcmp(test, "hard-link")) {
+            expect(test, probe(root, "sub", "hard", ""), EMLINK);
+        } else if (!strcmp(test, "fifo")) {
+            expect(test, probe(root, "sub", "fifo", ""), EPERM);
+        } else if (!strcmp(test, "directory-as-file")) {
+            expect(test, probe(root, "sub", "directory", ""), EPERM);
+        } else if (!strcmp(test, "target-symlink-replacement")) {
+            expect(test, identity_case(root, test), ELOOP);
+        } else if (!strcmp(test, "target-identity-change") || !strcmp(test, "parent-identity-change")) {
+            expect(test, identity_case(root, test), ESTALE);
+        } else {
+            fprintf(stderr, "unknown test: %s\n", test);
+            return EXIT_FAILURE;
+        }
+        close(root);
+    }
     close(anchor);
     return EXIT_SUCCESS;
 }

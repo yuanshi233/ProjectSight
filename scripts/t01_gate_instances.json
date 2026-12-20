@@ -1,5 +1,6 @@
 [
   {"id":"RUST-FMT.workspace","environment":"local-supported","command":"cargo fmt --all -- --check"},
+  {"id":"RUST-FMT.negative","environment":"local-supported","command":"python -B scripts/test_fmt_negative.py"},
   {"id":"RUST-LINT.headless","environment":"local-supported","command":"cargo clippy --locked -p projectsight-core -p projectsight-cli --all-targets -- -D warnings"},
   {"id":"RUST-LINT.desktop","environment":"local-supported","command":"cargo clippy --locked -p projectsight-desktop --all-targets -- -D warnings"},
   {"id":"RUST-TEST.unit","environment":"local-supported","command":"cargo test --locked -p projectsight-core -p projectsight-cli --lib --bins"},

@@ -23,6 +23,7 @@ jobs:
         run: |
           rustup show
           cargo fmt --all -- --check
+          python3 -B scripts/test_fmt_negative.py
       - name: Check Rust adapter boundaries
         run: |
           cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/metadata.json"

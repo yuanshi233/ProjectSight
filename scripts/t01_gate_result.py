@@ -21,6 +21,7 @@ def verify(version, instances, entries, evidence_root):
     if not re.fullmatch(r"(?:git:[0-9a-f]{40}|snapshot:[0-9a-f]{64})", version):
         return ["expected git:<SHA-1> or snapshot:<SHA-256> version"]
     seen = set()
+    used_logs = set()
     for item in entries:
         key = item["id"]
         if key in seen:
@@ -42,9 +43,22 @@ def verify(version, instances, entries, evidence_root):
         if relative.is_absolute() or not source.is_relative_to(evidence_root) or not source.is_file():
             errors.append(f"{key}: missing raw log or path outside evidence directory")
             continue
+        if source in used_logs:
+            errors.append(f"{key}: raw log reused by a different instance")
+            continue
+        used_logs.add(source)
         with source.open("rb") as log:
+            try:
+                identity = json.loads(log.readline(65536))
+            except ValueError:
+                errors.append(f"{key}: missing raw-log identity header")
+                continue
+            fields = ("id", "version", "command", "environment", "status", "exit_code")
+            if not isinstance(identity, dict) or any(identity.get(field) != item.get(field) for field in fields):
+                errors.append(f"{key}: raw-log identity does not match the entry")
+                continue
             if not log.read(1):
-                errors.append(f"{key}: empty raw log")
+                errors.append(f"{key}: missing raw output after identity header")
                 continue
             log.seek(0)
             actual = hashlib.file_digest(log, "sha256").hexdigest()

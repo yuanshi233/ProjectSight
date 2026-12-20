@@ -17,9 +17,13 @@ class T01SummaryTests(unittest.TestCase):
         output = b"synthetic summary regression fixture, not an executed product check\n"
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            (root / "test.log").write_bytes(output)
-            entries = [dict(item, version=version, status="PASS", exit_code=0,
-                            log="test.log", sha256=hashlib.sha256(output).hexdigest()) for item in instances]
+            entries = []
+            for item in instances:
+                header = dict(item, version=version, status="PASS", exit_code=0)
+                content = json.dumps(header).encode() + b"\n" + output
+                name = f"{item['id']}.log"
+                (root / name).write_bytes(content)
+                entries.append(dict(header, log=name, sha256=hashlib.sha256(content).hexdigest()))
             self.assertEqual(verify(version, instances, entries, root), [])
             missing = [item for item in entries if item["id"] != "WEB-LINT.typescript"]
             self.assertIn("WEB-LINT.typescript: missing result", verify(version, instances, missing, root))
@@ -28,6 +32,13 @@ class T01SummaryTests(unittest.TestCase):
                          {"sha256": "bad"}, {"version": "git:" + "2" * 40}, {"environment": "windows-test"}):
                 with self.subTest(edit=edit):
                     self.assertTrue(verify(version, instances, entries[:-1] + [entries[-1] | edit], root))
+            reused = entries[-1] | {key: entries[0][key] for key in ("log", "sha256")}
+            self.assertIn("raw log reused", "\n".join(verify(version, instances, entries[:-1] + [reused], root)))
+            # Using a legitimate hash for a different instance still fails with a copied file.
+            copy = root / "copied.log"
+            copy.write_bytes((root / entries[0]["log"]).read_bytes())
+            self.assertIn("raw-log identity", "\n".join(verify(version, instances,
+                          entries[:-1] + [reused | {"log": copy.name}], root)))
 
 
 if __name__ == "__main__":

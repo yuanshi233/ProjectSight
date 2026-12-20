@@ -39,10 +39,12 @@ FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 META = re.compile(r'^- \*\*([^:*]+):\*\*\s*(.+\S|\S)\s*$')
 TASK_ID = re.compile(r'\bT[0-9]{2}(?![0-9])', re.ASCII)
 CODE = re.compile(r'(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)')
-COMMENT_OR_CODE = re.compile(r'<!--|' + CODE.pattern)
 LINK_START = re.compile(r'(?<!\\)\]\(\s*')
-LINK_END = re.compile(r'''(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)''')
+LINK_TITLE = r'''(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?'''
+LINK_END = re.compile(LINK_TITLE + r'\s*\)')
 REFERENCE_START = re.compile(r'^ {0,3}\[[^\]]+\]:\s*')
+REFERENCE_END = re.compile(LINK_TITLE + r'[ \t]*$')
+COMMENT_TOKEN = re.compile(r'<!--|\\[\\<`\[\]]|' + CODE.pattern + '|' + LINK_START.pattern + r'|\[|\]')
 ANGLE_DESTINATION = re.compile(r'<([^<>\n]*)>')
 ESCAPED_PAREN = re.compile(r'\\([()])')
 ANCHOR = re.compile(r'''<a\b[^>]*?\s(?:name|id)=["']([^"']+)["']''', re.I)
@@ -71,7 +73,7 @@ def markdown_lines(text, error):
                     break
                 comment_line = None
                 continue
-            opening = next((m for m in COMMENT_OR_CODE.finditer(line) if m[0] == '<!--'), None)
+            opening = comment_opening(line)
             if opening is None:
                 visible += line
                 break
@@ -114,6 +116,29 @@ def link_destination(text, start):
     if nesting:
         return None
     return ESCAPED_PAREN.sub(r'\1', text[start:end]), end
+
+
+def comment_opening(line):
+    """Find a comment outside inline code, escapes and supported link syntax."""
+    if '<!--' not in line:
+        return None
+    definition = REFERENCE_START.match(line)
+    if definition and (link := link_destination(line, definition.end())):
+        if REFERENCE_END.match(line, link[1]):
+            return None
+    end, brackets = 0, 0
+    while token := COMMENT_TOKEN.search(line, end):
+        if token[0] == '<!--':
+            return token
+        end = token.end()
+        if token[0] == '[':
+            brackets += 1
+        elif token[0].startswith(']') and brackets:
+            brackets -= 1
+            if token[0] != ']' and (link := link_destination(line, end)):
+                if close := LINK_END.match(line, link[1]):
+                    end = close.end()
+    return None
 
 
 class Document:

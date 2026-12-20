@@ -38,6 +38,28 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(doc.links, [(5, 'present.md'), (6, 'present.md'), (10, 'present.md')])
 
+    def test_literal_html_comment_markers_do_not_hide_links(self):
+        examples = (
+            r'Example: \<!-- [visible](present.md)',
+            '[visible](present.md "<!-- example")',
+            '[reference]: present.md "<!-- example"',
+        )
+        for example in examples:
+            with self.subTest(example=example):
+                errors = []
+                doc = Document(
+                    f'# Example\n{example}\n[next](missing.md)\n',
+                    lambda line, error: errors.append((line, error)),
+                )
+                self.assertEqual(errors, [])
+                self.assertEqual(doc.links, [(2, 'present.md'), (3, 'missing.md')])
+
+        for example in (r'\\<!-- [hidden](missing.md)', 'text ](present.md "<!-- example")'):
+            with self.subTest(example=example):
+                errors = []
+                Document(example, lambda line, error: errors.append((line, error)))
+                self.assertEqual(errors, [(1, 'unclosed HTML comment')])
+
     def test_unicode_and_duplicate_heading_anchors(self):
         doc = Document('# 文件 Access\n## 同名\n## 同名\n<a id="custom"></a>\n', lambda line, error: self.fail(f'{line}: {error}'))
         self.assertEqual(doc.anchors, {'文件-access', '同名', '同名-1', 'custom'})

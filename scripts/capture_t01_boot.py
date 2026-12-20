@@ -44,12 +44,27 @@ def host_identity():
 
 
 def clean_inputs(web_generated=False):
+    flags = git("ls-files", "-v", "-z")
+    if any(row[0] != "H" for row in flags.split("\0") if row):
+        raise ValueError("unexpected index flags (skip-worktree, assume-unchanged, or unresolved inputs)")
     if git("status", "--porcelain=v1", "--untracked-files=all"):
         raise ValueError("checked-out and staged files must match the identified Git input")
     allowed = ("apps/desktop/node_modules/", "apps/desktop/dist/", "apps/desktop/src-tauri/gen/schemas/") if web_generated else ()
     ignored = git("-c", "core.quotePath=false", "ls-files", "--others", "--ignored", "--exclude-standard")
     if any(not row.startswith(allowed) for row in ignored.splitlines()):
         raise ValueError("unexpected ignored input: use a fresh checkout without caches/config overrides")
+
+
+def external_build_inputs(evidence_dir):
+    # Record hashes, not file contents or values that might contain registry credentials.
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    paths = {cargo_home / name for name in ("config", "config.toml")}
+    for directory in (ROOT, *ROOT.parents):
+        paths.update(directory / ".cargo" / name for name in ("config", "config.toml"))
+    non_checkout_files = [path for path in paths if path.is_file() and not path.is_relative_to(ROOT)]
+    env_names = sorted(name for name in os.environ if name.startswith(("CARGO_", "RUSTUP_", "RUSTFLAGS", "RUSTC", "NPM_CONFIG_")))
+    return {"configuration": {str(path): file_digest(path) for path in sorted(non_checkout_files)},
+            "override_names": env_names, "target_dir": str(evidence_dir / "target")}
 
 
 def file_digest(path):
@@ -105,6 +120,7 @@ def main():
     status = "NOT TESTED"
     try:
         manifest["host"], candidate = host_identity()
+        manifest["external_build_inputs"] = external_build_inputs(out)
         if not candidate and not args.development:
             raise ValueError("host does not match a required native environment")
         for file in ("Cargo.lock", "apps/desktop/package-lock.json", "rust-toolchain.toml"):

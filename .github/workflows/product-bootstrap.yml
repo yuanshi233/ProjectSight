@@ -173,4 +173,5 @@ jobs:
         run: |
           python3 -B scripts/test_smoke_result.py
           python3 -B scripts/test_t01_gate_result.py
+          python3 -B scripts/run_t01_gate_test.py
           python3 -B scripts/smoke_result.py "headless=$HEADLESS" "desktop=$DESKTOP" "docs=$DOCS" "supply-chain=$SUPPLY_CHAIN"

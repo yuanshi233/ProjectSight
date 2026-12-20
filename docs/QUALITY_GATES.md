@@ -43,6 +43,8 @@
 
 [产品冒烟工作流](../.github/workflows/product-bootstrap.yml)记录当前开发命令。其汇总只判断冒烟 jobs，不代替矩阵的逐实例真实证据、原生环境、正式汇总或签收。
 
+[预期实例清单](../scripts/t01_gate_instances.json)和 `python -B scripts/t01_gate_result.py git:<SHA> <外部证据目录>/index.json` 用于逐实例汇总。索引为 JSON 数组，每项含 `id`、`version`、`command`、`environment`、`status`、`exit_code`；PASS 还需非空原始日志的相对路径 `log` 及 `sha256`。`command` 保留清单中的模板，实际展开的命令、工具版本和运行环境写入原始记录。快照版本按 T01 §17 核验后用 `snapshot:<SHA-256>` 绑定。汇总只检查记录完整性；平台、检查实际结果和签收另需独立核对。
+
 ## 后续启用与发行
 
 | 层 | 必需检查 | 启用 |

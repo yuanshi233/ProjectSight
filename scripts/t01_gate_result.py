@@ -24,10 +24,10 @@ def native_scope(info):
     if info["hosted_indicators"] or info["machine"].lower() not in ("amd64", "x86_64"):
         return None
     if (info["os"] == "Windows" and info.get("DisplayVersion") == "26H2"
-            and info.get("InstallationType") == "Client" and int(info["CurrentBuildNumber"]) >= 22000):
+            and info.get("InstallationType") == "Client" and int(info["CurrentBuildNumber"]) == 26300):
         return WIN
     distro = info.get("distribution", {})
-    if distro.get("ID") == "ubuntu" and distro.get("VERSION_ID") == "24.04" and not (info["wsl"] or info["container"]):
+    if info["os"] == "Linux" and distro.get("ID") == "ubuntu" and distro.get("VERSION_ID") == "24.04" and not (info["wsl"] or info["container"]):
         return LINUX
     return None
 
@@ -40,6 +40,26 @@ def split_command(template, base, head):
     return cwd, [base if arg == "<base>" else head if arg == "<head>" else arg for arg in shlex.split(template)]
 
 
+
+
+def assert_raw_result(key, output, identity):
+    if key.startswith("RUST-TEST."):
+        tests = [int(n) for n in re.findall(rb"test result: ok\. (\d+) passed", output)]
+        if sum(tests) < 1 or b"test result: FAILED" in output:
+            raise ValueError("no successful Rust tests or a failing test summary")
+    if key == "DOCS.regression" and (not re.search(rb"Ran [1-9]\d* tests? in", output) or
+                                     not re.search(rb"^OK\s*$", output, re.M)):
+        raise ValueError("documentation regression report missing or contains skips")
+    if key == "WEB-TEST.component" and not re.search(rb"^(?:# |[^\x00-\x7f]+ )?pass [1-9]\d*\s*$", output, re.M):
+        raise ValueError("no successful web tests")
+    if key.startswith(("RUST-BUILD.", "TAURI-BUILD.")) or key == "WEB-BUILD.vite":
+        artifacts = identity.get("artifacts_sha256")
+        if not artifacts or any(not re.fullmatch(r"[a-f0-9]{64}", digest) for digest in artifacts.values()):
+            raise ValueError("missing build artifact digests")
+    if key == "RUST-BUILD.ubuntu-no-gui" and (b"--- ldd CLI ---" not in output or
+            any(name in output.split(b"--- ldd CLI ---", 1)[1].lower() for name in
+                (b"not found", b"webkit", b"libgtk", b"libx11", b"libwayland", b"libsqlite"))):
+        raise ValueError("missing or invalid native CLI linkage output")
 
 
 def check_capture(identity, root, version, pins, runs):
@@ -67,6 +87,30 @@ def check_capture(identity, root, version, pins, runs):
             environment == HEADLESS and scope == LINUX and run.get("no_gui_attested") is True
             and not host["gui_indicators"] and identity.get("cargo_target_dir") == "target/ubuntu-no-gui")):
         raise ValueError("wrong actual environment for this instance")
+    tools = run.get("tools", {})
+    locks = run.get("lock_sha256", {})
+    if set(locks) != {"Cargo.lock", "apps/desktop/package-lock.json"} or any(
+            not re.fullmatch(r"[a-f0-9]{64}", value) for value in locks.values()):
+        raise ValueError("lock digests are missing")
+    key = identity["id"]
+    required_tools = {"git", "python"}
+    if key.startswith(("RUST-", "TAURI-BUILD.", "ARCH.", "DEP-LOCK.cargo-deny", "DOCS.cli-version")):
+        required_tools.update(("cargo", "rustc"))
+    if key.startswith("WEB-") or key == "DEP-LOCK.npm-audit":
+        required_tools.update(("node", "npm"))
+    if key.startswith("DEP-LOCK.cargo-deny"):
+        required_tools.add("cargo-deny")
+    if key.startswith("SECRET."):
+        required_tools.add("gitleaks")
+    for name in required_tools:
+        tool = tools.get(name, {})
+        if type(tool.get("exit_code")) is not int or tool["exit_code"] != 0 or not tool.get("output", "").strip():
+            raise ValueError(f"missing tool identity: {name}")
+    if environment == HEADLESS:
+        inventory = (root / "headless-packages.log").resolve(strict=True)
+        if (not inventory.is_relative_to(root) or not inventory.is_file() or not inventory.stat().st_size
+                or hashlib.sha256(inventory.read_bytes()).hexdigest() != run.get("headless_inventory_sha256")):
+            raise ValueError("missing headless package inventory")
     cwd, template = split_command(identity["command"], run["base"], version[4:])
     argv = identity.get("actual_argv")
     if not isinstance(argv, list) or not argv or argv[1:] != template[1:] or identity.get("cwd") != cwd.as_posix():
@@ -87,6 +131,7 @@ def verify(version, instances, entries, evidence_root, source_dirs=None, capture
     seen = set()
     used_logs = set()
     runs = {}
+    verified = set()
     for item, root in zip(entries, source_dirs or [evidence_root] * len(entries), strict=True):
         key = item["id"]
         if key in seen:
@@ -138,6 +183,7 @@ def verify(version, instances, entries, evidence_root, source_dirs=None, capture
             if capture_pins is not None:
                 try:
                     check_capture(identity, root, version, capture_pins, runs)
+                    assert_raw_result(key, log.read(), identity)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                     errors.append(f"{key}: invalid run capture: {error}")
                     continue
@@ -145,6 +191,29 @@ def verify(version, instances, entries, evidence_root, source_dirs=None, capture
             actual = hashlib.file_digest(log, "sha256").hexdigest()
         if actual != item.get("sha256"):
             errors.append(f"{key}: log digest mismatch")
+        else:
+            verified.add((root, key))
+    if capture_pins is not None:
+        for root, key in tuple(verified):
+            for prerequisite in expected[key].get("requires", []):
+                if (root, prerequisite) in verified:
+                    continue
+                # Selective platform captures put non-selected prereqs in a separate index.
+                support = (root / "prerequisites.json").resolve()
+                try:
+                    if not support.is_relative_to(root):
+                        raise ValueError("prerequisite index outside evidence directory")
+                    records = json.loads(support.read_text(encoding="utf-8"))
+                    needed = {prerequisite, *expected[prerequisite].get("requires", [])}
+                    subset = [dict(expected[name]) for name in needed]
+                    if any(set(row.get("requires", [])) - needed for row in subset):
+                        raise ValueError("incomplete prerequisite graph")
+                    matches = [row for row in records if row["id"] in needed]
+                    problems = verify(version, subset, matches, root, capture_pins=capture_pins)
+                    if problems:
+                        raise ValueError("; ".join(problems))
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    errors.append(f"{key}: missing valid same-run prerequisite {prerequisite}: {error}")
     if runs:
         first, _ = next(iter(runs.values()))
         if any(run.get("base") != first.get("base") or run.get("lock_sha256") != first.get("lock_sha256")
@@ -156,9 +225,11 @@ def verify(version, instances, entries, evidence_root, source_dirs=None, capture
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version", help="git:<SHA> or snapshot:<SHA-256>")
+    parser.add_argument("version", help="git:<SHA>; snapshot capture is not yet implemented")
     parser.add_argument("index", nargs="+", type=Path, help="one or more JSON result lists; log paths relative to each index")
     args = parser.parse_args()
+    if not re.fullmatch(r"git:[0-9a-f]{40}", args.version):
+        parser.error("formal summary requires git:<full SHA>; non-Git snapshots require independent verification")
     manifest = Path(__file__).with_name("t01_gate_instances.json")
     try:
         instances = json.loads(manifest.read_text(encoding="utf-8"))
@@ -167,7 +238,7 @@ def main():
         pins = {key: hashlib.sha256(path.read_bytes()).hexdigest() for key, path in (
             ("manifest_sha256", manifest), ("capture_sha256", manifest.with_name("run_t01_gate.py")),
             ("summary_sha256", Path(__file__)),
-        )} if args.version.startswith("git:") else None
+        )}
         errors = verify(args.version, instances, [entry for entry, _ in records], None,
                         [root for _, root in records], pins)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:

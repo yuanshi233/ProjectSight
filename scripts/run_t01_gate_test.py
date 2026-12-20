@@ -23,7 +23,7 @@ class GateCaptureTests(unittest.TestCase):
         for delta in ({"hosted_indicators": ["GITHUB_ACTIONS"]}, {"wsl": True}, {"container": True},
                       {"machine": "aarch64"}, {"distribution": {"ID": "ubuntu", "VERSION_ID": "26.04"}}):
             self.assertIsNone(native_scope(NATIVE | delta))
-        windows = dict(NATIVE, os="Windows", DisplayVersion="26H2", InstallationType="Client", CurrentBuildNumber="28000")
+        windows = dict(NATIVE, os="Windows", DisplayVersion="26H2", InstallationType="Client", CurrentBuildNumber="26300")
         self.assertEqual(native_scope(windows), WIN)
         for delta in ({"DisplayVersion": "25H2"}, {"CurrentBuildNumber": "19045"}, {"InstallationType": "Server"}):
             self.assertIsNone(native_scope(windows | delta | {"distribution": {}}))
@@ -34,7 +34,9 @@ class GateCaptureTests(unittest.TestCase):
             evidence = root / "logs"
             evidence.mkdir()
             base_run = dict(PINS, version=VERSION, base=BASE, offline=False, mode="local", host=NATIVE,
-                            native_attested=True, native_scope=LINUX, notes="test fixture only")
+                            native_attested=True, native_scope=LINUX, notes="test fixture only",
+                            lock_sha256={"Cargo.lock": "a" * 64, "apps/desktop/package-lock.json": "b" * 64},
+                            tools={name: {"exit_code": 0, "output": "test tool identity"} for name in ("git", "python", "cargo", "rustc")})
             env = dict(os.environ, CARGO_TARGET_DIR=str(root / "target"))
 
             def attempt(name, source, **delta):
@@ -51,6 +53,10 @@ class GateCaptureTests(unittest.TestCase):
             self.assertEqual(good["sha256"], hashlib.sha256(blob).hexdigest())
             self.assertEqual(json.loads(identity)["output_bytes"], 2)
             self.assertEqual(verify(VERSION, [ok], [good], evidence, capture_pins=PINS), [])
+            required = {**ok, "requires": ["fixture.missing"]}
+            prerequisite = {**ok, "id": "fixture.missing"}
+            rejected = verify(VERSION, [required, prerequisite], [good], evidence, capture_pins=PINS)
+            self.assertTrue(any("missing valid same-run prerequisite" in reason for reason in rejected), rejected)
             self.assertTrue(verify(VERSION, [ok], [], evidence, capture_pins=PINS))
             self.assertTrue(verify("git:" + "3" * 40, [ok], [good], evidence, capture_pins=PINS))
             self.assertTrue(verify(VERSION, [ok], [good | {"exit_code": False}], evidence, capture_pins=PINS))

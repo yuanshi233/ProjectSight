@@ -2,14 +2,28 @@
 
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from t01_gate_result import verify
+from t01_gate_result import assert_raw_result, verify
 
 
 class T01SummaryTests(unittest.TestCase):
+    def test_rejects_zero_tests_and_unsupported_snapshot_cli(self):
+        with self.assertRaisesRegex(ValueError, "no successful Rust tests"):
+            assert_raw_result("RUST-TEST.unit", b"test result: ok. 0 passed; 0 failed\n", {})
+        with self.assertRaisesRegex(ValueError, "contains skips"):
+            assert_raw_result("DOCS.regression", b"Ran 15 tests in 1s\nOK (skipped=1)\n", {})
+        with self.assertRaisesRegex(ValueError, "missing build artifact"):
+            assert_raw_result("RUST-BUILD.headless", b"Finished build\n", {})
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name("t01_gate_result.py")),
+                                 "snapshot:" + "0" * 64, "index.json"], capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"non-Git snapshots require independent verification", result.stderr)
+
     def test_rejects_failed_missing_cancelled_and_unbound_results(self):
         version = "git:" + "1" * 40
         manifest = Path(__file__).with_name("t01_gate_instances.json")

@@ -65,7 +65,7 @@ def main():
     parser.add_argument("--development", action="store_true", help="allow a development host, never formal evidence")
     args = parser.parse_args()
     out = args.evidence_dir.resolve()
-    if out.is_relative_to(ROOT) or out.exists():
+    if out.is_relative_to(ROOT) or ROOT.is_relative_to(out) or out.exists():
         parser.error("evidence directory must be new and outside the checkout")
     if git("rev-parse", "HEAD") != args.sha:
         parser.error("HEAD must match the exact requested SHA")
@@ -86,11 +86,18 @@ def main():
         with (out / record["log"]).open("wb") as log:
             try:
                 result = subprocess.run(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=1800)
-            except FileNotFoundError:
-                log.write(b"Required tool was not found\n")
+            except OSError as exc:
+                log.write(f"Tool did not start: {exc}\n".encode())
+                record["error"] = type(exc).__name__
                 raise
+            except subprocess.TimeoutExpired:
+                log.write(b"Tool exceeded the evidence capture time budget\n")
+                record["error"] = "timeout"
+                raise
+            finally:
+                log.flush()
+                record["sha256"] = file_digest(out / record["log"])
         record["exit_code"] = result.returncode
-        record["sha256"] = file_digest(out / record["log"])
         if result.returncode:
             raise subprocess.CalledProcessError(result.returncode, command)
         return (out / record["log"]).read_bytes()

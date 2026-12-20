@@ -42,3 +42,7 @@ secrets/
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Python validation bytecode
+__pycache__/
+*.pyc

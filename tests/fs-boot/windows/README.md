@@ -1,5 +1,11 @@
 # Windows 原生文件访问开发冒烟
 
+- **用途:** 运行 Windows 受限访问开发探针
+- **范围:** T01 合成 NTFS 夹具
+- **状态:** 开发冒烟；非正式验收
+- **相关文档:** [安全模型](../../../docs/SECURITY_MODEL.md)
+- **同步更新:** [T01](../../../docs/tasks/T01-engineering-bootstrap.md)
+
 在本地 NTFS 的无重解析祖先工作树，从 Visual Studio x64 Developer PowerShell 运行：
 
 ```powershell

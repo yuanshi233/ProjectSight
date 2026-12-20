@@ -67,6 +67,20 @@ def local_environment():
     return info
 
 
+def headless_inventory(root, env, evidence):
+    if any(shutil.which(tool, path=env.get("PATH")) for tool in ("node", "nodejs", "npm", "Xorg", "weston")):
+        raise ValueError("headless environment has Node/npm or a display server on PATH")
+    inventory = subprocess.check_output(["dpkg-query", "-W", "-f=${db:Status-Status} ${Package} ${Version}\n"],
+                                        cwd=root, env=env, timeout=30)
+    path = evidence / "headless-packages.log"
+    path.write_bytes(inventory)
+    if any(line.startswith((b"installed libwebkit2gtk", b"installed xserver-xorg", b"installed nodejs ",
+                            b"installed npm ", b"installed weston ", b"installed xvfb ", b"installed ubuntu-desktop"))
+           for line in inventory.splitlines()):
+        raise ValueError("headless environment contains GUI, WebView or Node packages")
+    return digest(path)
+
+
 def write_json(path, obj):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(obj, ensure_ascii=True, indent=2) + "\n", encoding="utf-8")
@@ -187,6 +201,14 @@ def assess(key, output, code, root, target):
         files = []
     if any(not file.is_file() for file in files):
         return "FAIL", "expected build artifact is missing", {}
+    if key == "RUST-BUILD.ubuntu-no-gui":
+        dynamic = subprocess.run(["ldd", str(files[0])], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 check=False, timeout=30)
+        with output.open("ab") as log:
+            log.write(b"\n--- ldd CLI ---\n" + dynamic.stdout)
+        if dynamic.returncode or any(item in dynamic.stdout.lower() for item in
+                                     (b"not found", b"webkit", b"libgtk", b"libx11", b"libwayland", b"libsqlite")):
+            return "FAIL", "headless CLI links GUI or non-bundled SQLite", {}
     artifacts = {file.relative_to(root).as_posix(): digest(file) for file in files}
     details = {"artifacts_sha256": artifacts} if artifacts else {}
     if key.startswith("RUST-TEST.") or key in ("WEB-TEST.component", "DOCS.regression"):
@@ -327,6 +349,8 @@ def run(args):
                          native_attested=args.native and mode == "local", no_gui_attested=args.no_gui,
                          notes=args.environment_note, tools=tools, lock_sha256={name: digest(root / name) for name in (
                              "Cargo.lock", "apps/desktop/package-lock.json")})
+        if args.no_gui:
+            execution["headless_inventory_sha256"] = headless_inventory(root, env, evidence)
         write_json(evidence / "run.json", execution)
         completed = set()
         for row in manifest:

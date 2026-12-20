@@ -9,6 +9,21 @@ function Assert-PlainDirectory([string]$Path) {
     }
 }
 
+function Assert-FrozenInput([string]$Revision) {
+    $actual = git -C $PSScriptRoot rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $actual -cne $Revision) { throw 'Acceptance revision changed' }
+    $flags = @(git -C $PSScriptRoot ls-files -v -- ':/')
+    if ($LASTEXITCODE -ne 0 -or !$flags -or ($flags -cnotmatch '^H ')) { throw 'Unexpected Git index flags' }
+    $changes = git -C $PSScriptRoot status --porcelain=v1 --untracked-files=all
+    if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Observation requires a clean frozen revision' }
+    foreach ($file in 'probe.c', 'run.ps1', 'trace-health.c') {
+        $recorded = git -C $PSScriptRoot rev-parse "${Revision}:tests/fs-boot/windows/$file"
+        if ($LASTEXITCODE -ne 0) { throw "Missing committed input: $file" }
+        $bytes = git -C $PSScriptRoot hash-object --no-filters -- $file
+        if ($LASTEXITCODE -ne 0 -or $recorded -cne $bytes) { throw "Input bytes differ from commit: $file" }
+    }
+}
+
 function Invoke-Probe([string]$Mode, [string]$Label) {
     $stdout = Join-Path $run "$Label.stdout"
     $stderr = Join-Path $run "$Label.stderr"
@@ -45,8 +60,7 @@ if ($Observe) {
     }
     $revision = git -C $PSScriptRoot rev-parse HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the acceptance revision' }
-    $changes = git -C $PSScriptRoot status --porcelain=v1 --untracked-files=all
-    if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Observation requires a clean frozen revision' }
+    Assert-FrozenInput $revision
     Write-Host "revision=$revision"
 } else {
     Write-Host 'Development smoke only; no independent observation.'
@@ -125,6 +139,7 @@ try {
         (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne $hash) {
         throw 'Sentinel identity/path or executable changed or could not be verified'
     }
+    if ($Observe) { Assert-FrozenInput $revision }
     Write-Host 'Fixture assertions finished. The runner does not assess ETW or award an acceptance PASS.'
 } finally {
     # Guard every ancestor we traverse. Remove only the known leaves, not their targets.

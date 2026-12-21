@@ -46,12 +46,12 @@ fn version_flags_report_build_and_linkage() {
 
 #[test]
 fn rejects_unimplemented_commands() {
-    for args in [&["scan", "."][..], &["scan", "--version"]] {
+    for args in [&["unknown"][..], &["history"][..]] {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
         let stderr = String::from_utf8(output.stderr).expect("UTF-8 diagnostic");
-        assert!(stderr.contains("scan"), "{stderr}");
+        assert!(stderr.contains("Usage:"), "{stderr}");
         assert!(stderr.contains("--help"), "{stderr}");
     }
 }

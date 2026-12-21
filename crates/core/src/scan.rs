@@ -473,7 +473,11 @@ impl Scanner<'_> {
             return;
         }
         if before.length > self.options.max_file_bytes {
-            self.skip(path, "file exceeds max_file_bytes; content not read");
+            self.error(
+                "file_limit",
+                path,
+                "file exceeds max_file_bytes; content not read",
+            );
             return;
         }
         if !self.reserve_read(path, before.length, true) {
@@ -512,8 +516,9 @@ impl Scanner<'_> {
         stat.0 += 1;
         stat.1 += bytes.len() as u64;
         if bytes.len() as u64 > self.options.max_text_bytes {
-            self.report.summary.binary_files += 1;
-            self.skip(
+            self.report.summary.text_files += 1;
+            self.error(
+                "text_limit",
                 path,
                 "text exceeds max_text_bytes; lines/findings unavailable",
             );
@@ -523,9 +528,29 @@ impl Scanner<'_> {
             self.report.summary.binary_files += 1;
             return;
         };
+        if text.chars().any(|character| {
+            (character < '\u{20}' && !matches!(character, '\t' | '\r' | '\n'))
+                || character == '\u{7f}'
+        }) {
+            self.report.summary.binary_files += 1;
+            return;
+        }
+        if self.report.findings.len() == self.options.max_findings {
+            self.error(
+                "finding_limit",
+                path,
+                "global finding limit is exhausted; text was not analyzed",
+            );
+            return;
+        }
         self.report.summary.text_files += 1;
         let threshold = NonZeroUsize::new(self.options.max_line_length).expect("validated options");
-        let limit = NonZeroUsize::new(self.options.max_findings).expect("validated options");
+        let remaining = self
+            .options
+            .max_findings
+            .checked_sub(self.report.findings.len())
+            .expect("bounded finding vector");
+        let limit = NonZeroUsize::new(remaining).expect("finding budget checked below");
         match measure_overlong_lines(
             physical_lines(&text),
             LineLengthUnit::UnicodeScalars,
@@ -533,6 +558,10 @@ impl Scanner<'_> {
             limit,
         ) {
             Ok(measurements) => {
+                if measurements.len() > remaining {
+                    self.error("finding_limit", path, "global finding limit exceeded; this file's lines/findings were not published");
+                    return;
+                }
                 self.report.summary.physical_lines += physical_lines(&text).count() as u64;
                 for measurement in measurements {
                     self.report.findings.push(Finding {

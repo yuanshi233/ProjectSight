@@ -232,11 +232,12 @@ fn wide_component(name: &OsStr) -> Result<Vec<u16>, ScanError> {
     Ok(wide)
 }
 
-fn open_native(
+fn open_with_access(
     parent: Handle,
     name: &mut [u16],
     directory: bool,
     path: &Path,
+    _traverse_only: bool,
 ) -> Result<OwnedHandle, ScanError> {
     let byte_length = (name.len() * 2) as u16;
     let mut object_name = UnicodeString {
@@ -335,6 +336,15 @@ fn open_native(
     Ok(owned)
 }
 
+fn open_native(
+    parent: Handle,
+    name: &mut [u16],
+    directory: bool,
+    path: &Path,
+) -> Result<OwnedHandle, ScanError> {
+    open_with_access(parent, name, directory, path, false)
+}
+
 impl Directory {
     pub(crate) fn open_root(path: &Path) -> Result<Self, ScanError> {
         let mut components = path.components();
@@ -364,16 +374,7 @@ impl Directory {
                 "an absolute local drive path is required",
             ));
         }
-        let mut suffix = String::new();
-        for component in components {
-            let Component::Normal(name) = component else {
-                return Err(error("invalid_path", path, "unsupported root component"));
-            };
-            let wide = wide_component(name)?;
-            suffix.push('\\');
-            suffix.push_str(name.to_str().expect("validated Unicode component"));
-            drop(wide);
-        }
+        let components: Vec<_> = components.collect();
         let device: Vec<u16> = OsStr::new(&format!("{disk}:"))
             .encode_wide()
             .chain(Some(0))
@@ -389,8 +390,35 @@ impl Directory {
             .map_err(|_| error("root_unavailable", path, "invalid NT device name"))?
             .trim_end_matches('\0')
             .to_owned();
-        let mut native_path: Vec<u16> = OsStr::new(&(nt_device + &suffix)).encode_wide().collect();
-        let handle = open_native(ptr::null_mut(), &mut native_path, true, path)?;
+        let mut native_path: Vec<u16> = OsStr::new(&(nt_device + "\\")).encode_wide().collect();
+        let mut handle =
+            open_native(ptr::null_mut(), &mut native_path, true, path).map_err(|error| {
+                ScanError::new(
+                    error.code,
+                    error.path,
+                    format!("NT volume: {}", error.message),
+                )
+            })?;
+        for component in components {
+            let Component::Normal(name) = component else {
+                return Err(error("invalid_path", path, "unsupported root component"));
+            };
+            handle =
+                open_native(handle.0, &mut wide_component(name)?, true, path).map_err(|error| {
+                    ScanError::new(
+                        error.code,
+                        error.path,
+                        format!("component {:?}: {}", name, error.message),
+                    )
+                })?;
+        }
+        handle = open_native(handle.0, &mut [], true, path).map_err(|error| {
+            ScanError::new(
+                error.code,
+                error.path,
+                format!("root reopen: {}", error.message),
+            )
+        })?;
         let mut filesystem = [0u16; 32];
         // SAFETY: filesystem is writable for the supplied length and all optional outputs are null.
         let ntfs = unsafe {

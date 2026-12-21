@@ -2,7 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use projectsight_core::{MVP_SCHEMA_VERSION, MVP_TOOL_VERSION, ScanReport, ScanSummary, report, store};
+use projectsight_core::{
+    MVP_SCHEMA_VERSION, MVP_TOOL_VERSION, ScanReport, ScanSummary, report, store,
+};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
 

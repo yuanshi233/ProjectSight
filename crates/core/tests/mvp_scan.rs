@@ -189,6 +189,37 @@ fn report_uses_relative_paths_and_omits_invalid_ignore_text() {
 }
 
 #[test]
+fn ignore_bytes_are_reserved_before_scanning_descendants() {
+    let fixture = Fixture::new("ignore-byte-budget");
+    fixture.write(".gitignore", ".gitignore\n");
+    fixture.write("visible.txt", "abc");
+    let limited = scan(
+        &fixture.root,
+        ScanOptions {
+            max_bytes: 10,
+            ..ScanOptions::default()
+        },
+    );
+    assert!(!limited.summary.complete);
+    assert_eq!(limited.summary.files, 0);
+    assert_eq!(limited.summary.bytes, 0);
+    assert_eq!(limited.summary.errors, 1);
+    assert_eq!(limited.errors[0].code, "resource_limit");
+    assert_eq!(limited.errors[0].path, ".gitignore");
+
+    let exact = scan(
+        &fixture.root,
+        ScanOptions {
+            max_bytes: 14,
+            ..ScanOptions::default()
+        },
+    );
+    assert!(exact.summary.complete, "{:?}", exact.errors);
+    assert_eq!(exact.summary.files, 1);
+    assert_eq!(exact.summary.bytes, 3);
+}
+
+#[test]
 fn invalid_roots_and_resource_limits_fail_closed() {
     let fixture = Fixture::new("limits");
     fixture.write("a.txt", "abcd");
@@ -350,6 +381,32 @@ fn report_bounds_retained_path_bytes_for_long_nested_names() {
     assert!(report.errors.iter().any(|error| {
         error.code == "finding_limit" && error.message.contains("path byte limit")
     }));
+}
+
+#[test]
+fn exact_finding_budget_still_allows_files_without_findings() {
+    let fixture = Fixture::new("exact-finding-budget");
+    fixture.write("line.txt", "too long");
+    fixture.write("short.txt", "ok");
+    let options = ScanOptions {
+        max_findings: 1,
+        max_line_length: 3,
+        ..ScanOptions::default()
+    };
+    let exact = scan(&fixture.root, options.clone());
+    assert!(exact.summary.complete, "{:?}", exact.errors);
+    assert_eq!(exact.summary.findings, 1);
+    assert_eq!(exact.summary.text_files, 2);
+    assert_eq!(exact.summary.physical_lines, 2);
+
+    fixture.write("extra.txt", "also too long");
+    let exceeded = scan(&fixture.root, options);
+    assert!(!exceeded.summary.complete);
+    assert_eq!(exceeded.summary.findings, 1);
+    assert_eq!(exceeded.summary.text_files, 3);
+    assert_eq!(exceeded.summary.physical_lines, 2);
+    assert_eq!(exceeded.errors.len(), 1);
+    assert_eq!(exceeded.errors[0].code, "finding_limit");
 }
 
 #[test]

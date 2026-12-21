@@ -304,16 +304,13 @@ impl Scanner<'_> {
         }
         false
     }
-    fn reserve_read(&mut self, path: &Path, bytes: u64, source_file: bool) -> bool {
+    fn reserve_read(&mut self, path: &Path, bytes: u64) -> bool {
         let Some(total) = self.read_bytes.checked_add(bytes) else {
             self.limit(path, "cumulative byte budget overflow");
             return false;
         };
         if total <= self.options.max_bytes {
             self.read_bytes = total;
-            if source_file {
-                self.report.summary.bytes += bytes;
-            }
             true
         } else {
             self.limit(path, "cumulative byte budget exceeded");
@@ -423,7 +420,21 @@ impl Scanner<'_> {
                                 "ignore file has multiple hard links",
                             ));
                         }
-                        let bytes = file.read_to_end(MAX_IGNORE_BYTES, &file_path)?;
+                        if before.length > MAX_IGNORE_BYTES {
+                            return Err(ScanError::new(
+                                "file_too_large",
+                                file_path.to_string_lossy(),
+                                "ignore file exceeds its byte limit",
+                            ));
+                        }
+                        if !self.reserve_read(&file_path, before.length) {
+                            return Err(ScanError::new(
+                                "scan_stopped",
+                                file_path.to_string_lossy(),
+                                "scan stopped after a resource limit",
+                            ));
+                        }
+                        let bytes = file.read_to_end(before.length, &file_path)?;
                         if file.identity(&file_path)? != before {
                             return Err(ScanError::new(
                                 "source_changed",
@@ -435,13 +446,6 @@ impl Scanner<'_> {
                     });
                 match ignore_result {
                     Ok(bytes) => {
-                        if !self.reserve_read(&file_path, bytes.len() as u64, false) {
-                            return Err(ScanError::new(
-                                "resource_limit",
-                                path.to_string_lossy(),
-                                "cumulative byte budget exhausted while reading ignore rules",
-                            ));
-                        }
                         local_matcher = self.compile_ignore(&file_path, bytes);
                         if local_matcher.is_none() {
                             self.skip(
@@ -455,6 +459,7 @@ impl Scanner<'_> {
                             ));
                         }
                     }
+                    Err(error) if error.code == "scan_stopped" => return Err(error),
                     Err(error) => {
                         self.error(error.code, &file_path, error.message);
                         self.skip(
@@ -592,10 +597,10 @@ impl Scanner<'_> {
             );
             return;
         }
-        if !self.reserve_read(path, before.length, true) {
+        if !self.reserve_read(path, before.length) {
             return;
         }
-        let bytes = match file.read_to_end(self.options.max_file_bytes, path) {
+        let bytes = match file.read_to_end(before.length, path) {
             Ok(bytes) => bytes,
             Err(error) => {
                 self.report.summary.unreadable_files += 1;
@@ -619,6 +624,7 @@ impl Scanner<'_> {
             return;
         }
         self.report.summary.files += 1;
+        self.report.summary.bytes += bytes.len() as u64;
         let extension = Path::new(name)
             .extension()
             .and_then(OsStr::to_str)
@@ -666,14 +672,6 @@ impl Scanner<'_> {
             self.report.summary.binary_files += 1;
             return;
         }
-        if self.report.findings.len() == self.options.max_findings {
-            self.error(
-                "finding_limit",
-                path,
-                "global finding limit is exhausted; text was not analyzed",
-            );
-            return;
-        }
         self.report.summary.text_files += 1;
         let threshold = NonZeroUsize::new(self.options.max_line_length).expect("validated options");
         let remaining = self
@@ -681,22 +679,17 @@ impl Scanner<'_> {
             .max_findings
             .checked_sub(self.report.findings.len())
             .expect("bounded finding vector");
-        let limit = NonZeroUsize::new(remaining).expect("finding budget checked below");
         match measure_overlong_lines(
             physical_lines(&text),
             LineLengthUnit::UnicodeScalars,
             threshold,
-            limit,
+            remaining,
         ) {
             Ok(measurements) => {
                 let relative_path = report_path(self.root, path);
                 let path_bytes = relative_path.len().saturating_mul(measurements.len());
                 if path_bytes > MAX_FINDING_PATH_BYTES - self.finding_path_bytes {
                     self.error("finding_limit", path, "finding path byte limit exceeded; this file's lines/findings were not published");
-                    return;
-                }
-                if measurements.len() > remaining {
-                    self.error("finding_limit", path, "global finding limit exceeded; this file's lines/findings were not published");
                     return;
                 }
                 self.finding_path_bytes += path_bytes;

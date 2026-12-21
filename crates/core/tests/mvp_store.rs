@@ -227,8 +227,120 @@ fn store_waits_for_active_writer_before_reading_schema() {
 }
 
 #[test]
+fn store_opens_a_relative_database_filename_literally() {
+    use std::process::Command;
+
+    // A child isolates the working directory from the other tests.
+    #[cfg(unix)]
+    const DATABASE_NAME: &str = "file:preview.sqlite";
+    #[cfg(not(unix))]
+    const DATABASE_NAME: &str = "preview.sqlite";
+    const CHILD: &str = "PROJECTSIGHT_PREVIEW_LITERAL_FILENAME_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        store::save_scan_report(DATABASE_NAME, &sample_report()).unwrap();
+        for invalid in [format!("{DATABASE_NAME}/."), "missing.sqlite/.".to_owned()] {
+            let error = store::save_scan_report(&invalid, &sample_report()).unwrap_err();
+            assert_eq!(error.code, "database_path_invalid");
+            assert_eq!(error.path, invalid);
+        }
+        assert!(!Path::new("missing.sqlite").exists());
+        return;
+    }
+
+    let scratch = Scratch::new();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "store_opens_a_relative_database_filename_literally",
+        ])
+        .current_dir(&scratch.0)
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let database = scratch.join(DATABASE_NAME);
+    assert!(database.is_file(), "expected the literal database filename");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(&database);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let stored: Vec<String> = sqlx::query_scalar("SELECT report_json FROM preview_runs")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(stored, [report::to_json_pretty(&sample_report()).unwrap()]);
+    });
+}
+
+#[test]
+fn store_preserves_existing_preview_v1_rows_when_appending() {
+    let scratch = Scratch::new();
+    let database = scratch.join("legacy.sqlite");
+    let mut previous = sample_report();
+    previous.limitations.push("existing v1 report".to_owned());
+    let previous_json = report::to_json_pretty(&previous).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let options = SqliteConnectOptions::new()
+        .filename(&database)
+        .create_if_missing(true);
+    runtime.block_on(async {
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE preview_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at_unix_ns INTEGER NOT NULL,
+                schema_version TEXT NOT NULL,
+                tool_version TEXT NOT NULL,
+                report_json TEXT NOT NULL
+            );
+            PRAGMA user_version = 1;",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO preview_runs
+                (created_at_unix_ns, schema_version, tool_version, report_json)
+             VALUES (1, ?1, ?2, ?3)",
+        )
+        .bind(MVP_SCHEMA_VERSION)
+        .bind(MVP_TOOL_VERSION)
+        .bind(&previous_json)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        connection.close().await.unwrap();
+    });
+
+    let next = sample_report();
+    store::save_scan_report(&database, &next).unwrap();
+    runtime.block_on(async {
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let stored: Vec<String> =
+            sqlx::query_scalar("SELECT report_json FROM preview_runs ORDER BY id")
+                .fetch_all(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            [previous_json, report::to_json_pretty(&next).unwrap()]
+        );
+    });
+}
+
+#[test]
 fn store_rejects_invalid_paths_without_modifying_existing_data() {
     let scratch = Scratch::new();
+    for invalid in [Path::new(""), Path::new(".")] {
+        let error = store::save_scan_report(invalid, &sample_report()).unwrap_err();
+        assert_eq!(error.code, "database_path_invalid");
+    }
+
     let missing = scratch.join("missing/preview.sqlite");
     let error = store::save_scan_report(&missing, &sample_report()).unwrap_err();
     assert_eq!(error.code, "database_parent_missing");

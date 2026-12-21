@@ -16,7 +16,26 @@ const PREVIEW_SCHEMA_VERSION: i64 = 1;
 /// This is an isolated preview format, not the T02 product persistence schema.
 pub fn save_scan_report(db_path: impl AsRef<Path>, report: &ScanReport) -> Result<(), ScanError> {
     let path = db_path.as_ref();
-    validate_database_path(path)?;
+    if path.file_name().is_none() || has_directory_suffix(path) {
+        return Err(database_error(
+            "database_path_invalid",
+            path,
+            "数据库路径必须包含文件名",
+        ));
+    }
+    // Give SQLite a filesystem path, even when the relative name resembles a URI.
+    let absolute;
+    let database = if path.is_absolute() {
+        path
+    } else {
+        #[cfg(unix)]
+        let resolved = std::env::current_dir().map(|directory| directory.join(path));
+        #[cfg(not(unix))]
+        let resolved = std::path::absolute(path);
+        absolute = resolved.map_err(|error| sql_error("database_open_failed", path, error))?;
+        absolute.as_path()
+    };
+    validate_database_path(database, path)?;
     let json = to_json_pretty(report)?;
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err(database_error(
@@ -45,17 +64,18 @@ pub fn save_scan_report(db_path: impl AsRef<Path>, report: &ScanReport) -> Resul
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .map_err(|error| sql_error("database_runtime_failed", path, error))?;
-    runtime.block_on(save(path, report, &json, timestamp))
+    runtime.block_on(save(database, path, report, &json, timestamp))
 }
 
 async fn save(
+    database: &Path,
     path: &Path,
     report: &ScanReport,
     json: &str,
     timestamp: i64,
 ) -> Result<(), ScanError> {
     let options = SqliteConnectOptions::new()
-        .filename(path)
+        .filename(database)
         .create_if_missing(true)
         .foreign_keys(true);
     let mut connection = SqliteConnection::connect_with(&options)
@@ -170,19 +190,12 @@ async fn migrate(
     Ok(())
 }
 
-fn validate_database_path(path: &Path) -> Result<(), ScanError> {
-    if path.file_name().is_none() {
-        return Err(database_error(
-            "database_path_invalid",
-            path,
-            "数据库路径必须包含文件名",
-        ));
-    }
+fn validate_database_path(database: &Path, path: &Path) -> Result<(), ScanError> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    match fs::metadata(parent) {
+    match fs::metadata(database.parent().unwrap_or(database)) {
         Ok(metadata) if !metadata.is_dir() => {
             return Err(database_error(
                 "database_parent_not_directory",
@@ -196,7 +209,7 @@ fn validate_database_path(path: &Path) -> Result<(), ScanError> {
         }
         Err(error) => return Err(sql_error("database_parent_unavailable", parent, error)),
     }
-    match fs::symlink_metadata(path) {
+    match fs::symlink_metadata(database) {
         Ok(metadata) if metadata.file_type().is_symlink() => Err(database_error(
             "database_is_symlink",
             path,
@@ -211,6 +224,16 @@ fn validate_database_path(path: &Path) -> Result<(), ScanError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(sql_error("database_target_unavailable", path, error)),
     }
+}
+
+fn has_directory_suffix(path: &Path) -> bool {
+    // Path::file_name ignores trailing separators and dot components.
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let native_separator = std::path::MAIN_SEPARATOR as u8;
+    bytes.ends_with(b"/")
+        || bytes.ends_with(b"/.")
+        || bytes.ends_with(&[native_separator])
+        || bytes.ends_with(&[native_separator, b'.'])
 }
 
 fn database_error(code: &str, path: &Path, message: impl Into<String>) -> ScanError {

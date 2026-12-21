@@ -2,7 +2,7 @@
 
 - **Purpose:** Project entry point and status
 - **Scope:** Product and reading paths
-- **Status:** CLI and Windows desktop development preview; T01 bootstrap not signed off
+- **Status:** Windows/Linux CLI and Windows desktop development preview; T01 bootstrap not signed off
 - **Related:** [README.md](docs/README.md)、[AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md)、[README.zh-CN.md](README.zh-CN.md)
 - **Update with:** [README.zh-CN.md](README.zh-CN.md)、[PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md)、[ROADMAP.md](docs/ROADMAP.md)
 
@@ -16,21 +16,22 @@ CLI and Desktop share configuration, analysis, persistence and reporting. Projec
 
 ## Availability
 
-The preview CLI and [offline desktop build](apps/desktop/README.md) share the Windows NTFS preview scanner. The desktop build supports native folder selection, live counters, cancellation, report details, SQLite history and JSON export. Formal release and performance acceptance are pending.
+The preview CLI and [offline desktop build](apps/desktop/README.md) share one restricted scanner. Windows uses local NTFS handles; Linux uses `openat2` on local ext4 and fails closed elsewhere. The CLI supports bounded scans and verified exact-duplicate analysis. The Windows desktop build supports native folder selection, live counters, cancellation, report details, duplicate groups, SQLite history, same-project report comparison and JSON export. Formal native-platform, performance and release acceptance remain pending.
 
 ## Preview quick start
 
-Requires Windows x64, NTFS and Rust 1.95.0:
+Requires Rust 1.95.0, plus Windows x64/NTFS or Linux x64/ext4:
 
 ```powershell
 cargo run --locked -p projectsight-cli -- scan "D:\Projects\Example"
 cargo run --locked -p projectsight-cli -- scan "D:\Projects\Example" --json
 cargo run --locked -p projectsight-cli -- scan "D:\Projects\Example" --output "D:\Reports\example.json"
+cargo run --locked -p projectsight-cli -- analyze "D:\Projects\Example" --format json
 ```
 
-The scanner reads through restricted directory handles, rejects reparse points and multiple hard links, excludes sensitive entries and generated directories, and applies `.gitignore` rules without executing the target project. Output files are never overwritten. `--max-files`, `--max-bytes`, `--max-file-bytes`, `--max-text-bytes`, `--max-depth`, `--max-findings` and `--max-line-length` bound the preview workload.
+The scanner reads through restricted directory handles, rejects symlinks/reparse points and multiple hard links, excludes sensitive entries and generated directories, and applies `.gitignore` rules without executing the target project. Exact-duplicate analysis hashes raw text bytes, verifies candidates against a fixed representative with bounded rereads, and never deletes files. Output files are never overwritten. `--max-files`, `--max-bytes`, `--max-file-bytes`, `--max-text-bytes`, `--max-depth`, `--max-findings` and `--max-line-length` bound the preview workload.
 
-Exit codes for this preview: `0` complete; `1` incomplete with a report; `2` invalid input/options; `3` runtime or output failure. This is not the unresolved AC-P03 general CLI combination contract. Other platforms fail closed until their restricted-handle backends exist. See [MVP release notes](MVP_RELEASE_NOTES.md) for limits and evidence.
+Exit codes for this preview: `0` complete; `1` incomplete with a report; `2` invalid input/options; `3` runtime, analysis, budget or output failure. This is not the unresolved AC-P03 general CLI combination contract. Other platforms fail closed until their restricted-handle backends exist. A Windows NSIS internal-preview installer can be built from `apps/desktop`; it is unsigned and is not a release candidate. See [MVP release notes](MVP_RELEASE_NOTES.md) for limits and evidence.
 
 The source license, copyright owner, security reporting channel and release identities remain pending. No license or affiliation is inherited from another product.
 

@@ -107,6 +107,14 @@ jobs:
         run: cargo test --locked -p projectsight-core -p projectsight-cli
       - name: Build native desktop executable (does not prove a GUI launch)
         run: cargo build --locked -p projectsight-desktop
+      - name: Build Windows NSIS preview bundle
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        run: npm run tauri -- build --bundles nsis
+      - name: Build Ubuntu deb preview bundle
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: npm run tauri -- build --bundles deb
 
   docs:
     name: Documentation and PR diff

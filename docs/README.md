@@ -29,5 +29,6 @@
 | [TRACEABILITY_MATRIX](TRACEABILITY_MATRIX.md) / [DOCUMENTATION_REVIEW](DOCUMENTATION_REVIEW.md) | 需求、责任与证据 / 冲突、待定及质量记录 |
 | [GITHUB_GOVERNANCE](GITHUB_GOVERNANCE.md) / [LICENSING_DECISION](LICENSING_DECISION.md) | 私有仓库治理与保护复验 / 许可证决策材料，不是授权 |
 | [T01–T12 任务卡索引](ROADMAP.md) | 每任务具体步骤、测试、通过与失败条件 |
+| [验收状态快照](evidence/ACCEPTANCE_STATUS.md) | 开发预览与正式 BLOCKED/PENDING 状态区分 |
 
 术语：**Job** 是可取消的进程内执行，**Run** 是数据库中的分析记录；**Finding** 是版本化规则证据，不是已证实漏洞；**覆盖缺口** 是计划范围内未可靠检查的部分；**未发布** 表示外部无法读分析明细；**候选文件** 指通过范围/过滤、准备受限读的常规文件；**摘要确认** 绑定当次清理集合或 AI 发送范围，不是永久授权。

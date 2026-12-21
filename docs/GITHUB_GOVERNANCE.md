@@ -1,14 +1,14 @@
 # GitHub 分支治理
 
 - **用途:** 记录分支保护核验、启用步骤和证据要求
-- **范围:** 私有仓库 `yuanshi233/ProjectSight` 的 `main` 与 PR；不含 T01 实施和发布
-- **状态:** 只读核验完成；远端规则配置 BLOCKED，规则执行 NOT TESTED
+- **范围:** 公开仓库 `yuanshi233/ProjectSight` 的 `main` 与 PR；不含 T01 实施和发布
+- **状态:** 2026-12-22 已按所有者授权公开；规则集已激活，合并正向路径随公开化文档 PR 验证
 - **相关文档:** [质量门禁](QUALITY_GATES.md)、[代码审查](CODE_REVIEW.md)、[贡献流程](CONTRIBUTING.md)
 - **同步更新:** [交接](AGENT_HANDOFF.md)、[文档审查](DOCUMENTATION_REVIEW.md)
 
-## 已核实的远端状态
+## 2026-12-21 私有仓库历史快照
 
-2026-12-21（UTC+08:00）快照；执行设置前重查，不将本文当作实时状态。
+以下快照保留公开化之前的取证。它不代表当前仓库可见性或规则状态。
 
 | 只读取证 | 实际结果 |
 |---|---|
@@ -18,7 +18,18 @@
 | `gh api --paginate` 读取 `collaborators`、`invitations`（同一仓库前缀） | 只有所有者 `yuanshi233` 一名 `admin`；无待接受邀请。 |
 | `gh api repos/yuanshi233/ProjectSight`；`gh pr list --repo yuanshi233/ProjectSight --state open`；`gh run list --repo yuanshi233/ProjectSight` | Merge、Squash、Rebase 当时均可选；无自动合并或合并后自动删分支；当时无开放 PR 或工作流运行记录。 |
 
-保护配置为 **BLOCKED**。由所有者确认保持 Private，并决定是否启用支持私有仓库分支保护的计划；不得为解除阻塞而改成 Public、扩大权限或自行邀请协作者。期间继续按 PR 审查流程操作，但只属于流程约束，不能报告为服务端强制。缺少适用检查或非作者人工审查，不合并重要变更。
+当时保护配置为 **BLOCKED**，原因是私有免费仓库不提供该 API。2026-12-22 项目所有者明确授权将仓库设为公开并发布未签名预览，旧“保持私有”限制由该新决定取代；下文记录实际生效配置。
+
+## 2026-12-22 公开化与规则集
+
+- 项目所有者通过当前会话明确授权“合并吧，然后发布预览版，仓库公布”；授权范围记录于 [LICENSING_DECISION](LICENSING_DECISION.md)。
+- `yuanshi233/ProjectSight` 已由 `PRIVATE` 切换为 `PUBLIC`，默认分支仍为 `main`。
+- GitHub Private Vulnerability Reporting 已启用并核验为 `enabled: true`；不声明响应 SLA。
+- 仓库原有一个 `disabled` 状态的 `main` ruleset；未叠加第二套规则，而是将其更新为 `active`。
+- 生效规则：阻止删除与强制推送；要求 PR、对话解决、push 后旧 review 失效；`required_approving_review_count = 0`（单人维护过渡，不替代非作者人工审查）；状态检查必须基于最新分支并通过。
+- 已绑定 7 个实际成功的 GitHub Actions checks（App ID `15368`）：`Documentation validation`、`Core and CLI (Ubuntu development runner)`、`Desktop and web smoke (ubuntu-24.04)`、`Desktop and web smoke (windows-2025)`、`Documentation and PR diff`、`Dependency and secret checks`、`Bootstrap smoke result (not GATE-01)`。
+- `bypass_actors` 为空，`current_user_can_bypass = never`；管理员不能绕过。经典 branch-protection API 在此仓库返回 404，因为生效路径是 ruleset API。
+- 公开前完整历史 Gitleaks 8.30.1 扫描 110 个提交，无泄漏；公开化后以实际 PR 的检查结果验证正向合并路径。
 
 ## 所有者操作：启用并绑定真实检查
 

@@ -2262,6 +2262,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "projectsight-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -2269,6 +2270,8 @@ name = "projectsight-core"
 version = "0.1.0"
 dependencies = [
  "ignore",
+ "serde",
+ "serde_json",
  "sqlx",
  "tokio",
 ]

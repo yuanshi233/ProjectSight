@@ -2,7 +2,7 @@
 
 - **Purpose:** Project entry point and status
 - **Scope:** Product and reading paths
-- **Status:** Confirmed design; T01 bootstrap in development, not signed off
+- **Status:** 0.1.0 Preview CLI in development; T01 bootstrap not signed off
 - **Related:** [README.md](docs/README.md)、[AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md)、[README.zh-CN.md](README.zh-CN.md)
 - **Update with:** [README.zh-CN.md](README.zh-CN.md)、[PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md)、[ROADMAP.md](docs/ROADMAP.md)
 
@@ -16,7 +16,21 @@ CLI and Desktop share configuration, analysis, persistence and reporting. Projec
 
 ## Availability
 
-The T01 scaffold provides a headless CLI (`cargo run --locked -p projectsight-cli -- --version`, Rust 1.95.0) and an offline [desktop development build](apps/desktop/README.md). The version command queries the bundled SQLite runtime through SQLx using an in-memory connection; it creates no database file. Neither entry point scans projects or produces reports. There is no installable release or performance baseline.
+The preview CLI can scan a local directory and produce a real JSON report. The offline [desktop development build](apps/desktop/README.md) remains a skeleton, not a completed desktop workflow. There is no formal release or performance baseline.
+
+## Preview quick start
+
+Requires Windows x64, NTFS and Rust 1.95.0:
+
+```powershell
+cargo run --locked -p projectsight-cli -- scan "D:\Projects\Example"
+cargo run --locked -p projectsight-cli -- scan "D:\Projects\Example" --json
+cargo run --locked -p projectsight-cli -- scan "D:\Projects\Example" --output "D:\Reports\example.json"
+```
+
+The scanner reads through restricted directory handles, rejects reparse points and multiple hard links, excludes sensitive entries and generated directories, and applies `.gitignore` rules without executing the target project. Output files are never overwritten. `--max-files`, `--max-bytes`, `--max-file-bytes`, `--max-text-bytes`, `--max-depth`, `--max-findings` and `--max-line-length` bound the preview workload.
+
+Exit codes for this preview: `0` complete; `1` incomplete with a report; `2` invalid input/options; `3` runtime or output failure. This is not the unresolved AC-P03 general CLI combination contract. Other platforms fail closed until their restricted-handle backends exist. See [MVP release notes](MVP_RELEASE_NOTES.md) for limits and evidence.
 
 The source license, copyright owner, security reporting channel and release identities remain pending. No license or affiliation is inherited from another product.
 

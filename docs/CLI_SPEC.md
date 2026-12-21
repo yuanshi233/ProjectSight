@@ -2,7 +2,7 @@
 
 - **用途:** 统一命令、输出、退出码和兼容
 - **范围:** P0 及明确 P1 命令
-- **状态:** Confirmed 未来接口；命令尚不可运行
+- **状态:** Confirmed 未来接口；0.1.0 Preview 提供 `scan` 开发预览，其余命令未实现，正式契约未冻结
 - **相关文档:** [API](API_CONTRACTS.md)、[错误](ERROR_HANDLING.md)
 - **同步更新:** [T05](tasks/T05-cli-workflow.md)、[门禁](QUALITY_GATES.md)
 

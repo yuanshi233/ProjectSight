@@ -149,6 +149,13 @@ fn invalid_root_and_output_failure_are_distinguished() {
     assert_eq!(output.status.code(), Some(3));
     assert!(output.stdout.is_empty());
     assert!(!output.stderr.is_empty());
+
+    let traversal = run(&[
+        OsString::from("scan"),
+        fixture.path("nested/../sample.txt").into_os_string(),
+    ]);
+    assert_eq!(traversal.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&traversal.stderr).contains("parent traversal"));
 }
 
 #[test]

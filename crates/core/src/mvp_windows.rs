@@ -26,6 +26,9 @@ const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const FILE_TYPE_DISK: u32 = 1;
+// WinNT.h: OBJ_DONT_REPARSE = 0x00001000, OBJ_CASE_INSENSITIVE = 0x00000040.
+const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
+const OBJ_DONT_REPARSE: u32 = 0x0000_1000;
 const STATUS_NO_MORE_FILES: i32 = 0x8000_0006u32 as i32;
 const STATUS_REPARSE_ENCOUNTERED: i32 = 0xc000_050bu32 as i32;
 const STATUS_NOT_A_DIRECTORY: i32 = 0xc000_0103u32 as i32;
@@ -249,8 +252,7 @@ fn open_with_access(
         length: size_of::<ObjectAttributes>() as u32,
         root_directory: parent,
         object_name: &mut object_name,
-        // OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE.
-        attributes: 0x40 | 0x200,
+        attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
         security_descriptor: ptr::null_mut(),
         security_quality_of_service: ptr::null_mut(),
     };

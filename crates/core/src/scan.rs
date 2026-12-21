@@ -39,6 +39,8 @@ struct Scanner<'a> {
     fatal: bool,
     read_bytes: u64,
     excluded_output: Option<PathBuf>,
+    file_entries: usize,
+    dir_entries: usize,
 }
 
 /// Scans a local directory through the platform's restricted handles.
@@ -147,6 +149,8 @@ fn scan_platform(
         excluded_output: output
             .filter(|path| path.starts_with(root))
             .map(Path::to_path_buf),
+        file_entries: 0,
+        dir_entries: 0,
     };
     scanner.report.summary.directories = 1;
     scanner.visit(directory, root.to_path_buf(), Vec::new(), 0);
@@ -330,22 +334,16 @@ impl Scanner<'_> {
             return;
         }
         let mut local_matcher = None;
-        let mut entries = Vec::new();
+        // Two bounded passes: the first finds and compiles a local .gitignore,
+        // then the second visits entries immediately without retaining an
+        // attacker-sized directory listing in memory.
         let result = directory.visit_entries(|entry| {
-            entries.push(entry);
-            Ok(())
-        });
-        if let Err(error) = result {
-            self.error(error.code, &path, error.message);
-            return;
-        }
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
-        for entry in &entries {
             if self.fatal {
-                break;
-            }
-            if !self.discover(&path.join(&entry.name)) {
-                break;
+                return Err(ScanError::new(
+                    "scan_stopped",
+                    path.to_string_lossy(),
+                    "scan stopped after a resource limit",
+                ));
             }
             if entry.name == OsStr::new(".gitignore")
                 && !entry.is_directory
@@ -377,36 +375,65 @@ impl Scanner<'_> {
                 match ignore_result {
                     Ok(bytes) => {
                         if !self.reserve_read(&file_path, bytes.len() as u64, false) {
-                            break;
+                            return Err(ScanError::new(
+                                "resource_limit",
+                                path.to_string_lossy(),
+                                "cumulative byte budget exhausted while reading ignore rules",
+                            ));
                         }
                         local_matcher = self.compile_ignore(&file_path, bytes);
+                        if local_matcher.is_none() {
+                            self.skip(
+                                &path,
+                                "ignore file could not be compiled completely; descendants pruned",
+                            );
+                            return Err(ScanError::new(
+                                "ignore_pruned",
+                                path.to_string_lossy(),
+                                "directory pruned after incomplete ignore rules",
+                            ));
+                        }
                     }
-                    Err(error) => self.error(error.code, &file_path, error.message),
+                    Err(error) => {
+                        self.error(error.code, &file_path, error.message);
+                        self.skip(
+                            &path,
+                            "ignore file could not be read completely; descendants pruned",
+                        );
+                        return Err(ScanError::new(
+                            "ignore_pruned",
+                            path.to_string_lossy(),
+                            "directory pruned after unreadable ignore rules",
+                        ));
+                    }
                 }
             }
-        }
-        if entries
-            .iter()
-            .any(|entry| entry.name == OsStr::new(".gitignore"))
-            && local_matcher.is_none()
-        {
-            self.skip(
-                &path,
-                "ignore file could not be compiled completely; descendants pruned",
-            );
+            Ok(())
+        });
+        if let Err(error) = result {
+            if error.code != "ignore_pruned" && error.code != "scan_stopped" {
+                self.error(error.code, &path, error.message);
+            }
             return;
         }
         if let Some(matcher) = local_matcher {
             matchers.push(matcher);
         }
-        for entry in entries {
+        let result = directory.visit_entries(|entry| {
             if self.fatal {
-                break;
+                return Err(ScanError::new(
+                    "scan_stopped",
+                    path.to_string_lossy(),
+                    "scan stopped after a resource limit",
+                ));
             }
             let child = path.join(&entry.name);
-            if self.excluded_output.as_deref() == Some(child.as_path()) {
-                self.skip(&child, "explicit report output excluded");
-                continue;
+            if !self.discover(&child) {
+                return Err(ScanError::new(
+                    "scan_stopped",
+                    path.to_string_lossy(),
+                    "scan stopped after a resource limit",
+                ));
             }
             if entry.is_reparse_point {
                 self.error(
@@ -414,14 +441,18 @@ impl Scanner<'_> {
                     &child,
                     "reparse point rejected; no target opened",
                 );
-                continue;
+                return Ok(());
+            }
+            if self.excluded_output.as_deref() == Some(child.as_path()) {
+                self.skip(&child, "explicit report output excluded");
+                return Ok(());
             }
             if sensitive(&entry.name) {
                 self.skip(
                     &child,
                     "permanent or sensitive entry excluded before content access",
                 );
-                continue;
+                return Ok(());
             }
             if entry.is_directory
                 && DEFAULT_PRUNES
@@ -429,13 +460,18 @@ impl Scanner<'_> {
                     .any(|name| entry.name == OsStr::new(name))
             {
                 self.skip(&child, "default generated/dependency directory pruned");
-                continue;
+                return Ok(());
             }
             if self.ignored(&matchers, &child, entry.is_directory) {
                 self.skip(&child, "ignored by a complete in-memory matcher");
-                continue;
+                return Ok(());
             }
             if entry.is_directory {
+                if self.dir_entries >= self.options.max_files * 4 {
+                    self.limit(&child, "directory entry budget exceeded");
+                    return Ok(());
+                }
+                self.dir_entries += 1;
                 match directory.open_directory(&entry.name, &child) {
                     Ok(child_directory) => {
                         self.report.summary.directories += 1;
@@ -446,9 +482,20 @@ impl Scanner<'_> {
             } else {
                 self.file(&directory, &entry.name, &child);
             }
+            Ok(())
+        });
+        if let Err(error) = result {
+            if error.code != "scan_stopped" {
+                self.error(error.code, &path, error.message);
+            }
         }
     }
     fn file(&mut self, directory: &Directory, name: &OsStr, path: &Path) {
+        if self.file_entries >= self.options.max_files {
+            self.limit(path, "file-count budget exceeded");
+            return;
+        }
+        self.file_entries += 1;
         let file = match directory.open_file(name, path) {
             Ok(file) => file,
             Err(error) => {
@@ -468,10 +515,6 @@ impl Scanner<'_> {
                 return;
             }
         };
-        if self.report.summary.files >= self.options.max_files as u64 {
-            self.limit(path, "file-count budget exceeded");
-            return;
-        }
         if before.length > self.options.max_file_bytes {
             self.error(
                 "file_limit",

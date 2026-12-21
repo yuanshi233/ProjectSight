@@ -78,13 +78,20 @@ fn absolute(path: &Path) -> Result<PathBuf, std::io::Error> {
     } else {
         env::current_dir()?.join(path)
     };
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "parent traversal ('..') is not allowed in command paths",
+        ));
+    }
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
+            Component::ParentDir => unreachable!("checked above"),
             Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
                 normalized.push(component.as_os_str());
             }

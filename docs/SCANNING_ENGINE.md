@@ -2,7 +2,7 @@
 
 - **用途:** 定义范围、编码、文件事实和覆盖
 - **范围:** P0 扫描；P1 增量
-- **状态:** Confirmed 设计；没有可运行扫描器
+- **状态:** Confirmed 设计；0.1.0 Preview 已提供 Windows 受限句柄开发预览，未正式验收 T03
 - **相关文档:** [文件安全](SECURITY_MODEL.md)、[ignore](GITIGNORE_SPEC.md)
 - **同步更新:** [预算](PERFORMANCE_BUDGETS.md)、[T03](tasks/T03-scanning-and-exact-duplicates.md)
 

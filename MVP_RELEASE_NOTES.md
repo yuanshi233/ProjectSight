@@ -35,6 +35,8 @@ target\release\projectsight.exe scan "D:\Projects\Example" --output "D:\Reports\
 
 `--max-depth` 以根目录为 0，扫描指定深度内的目录及其直属文件。发现超限且未被排除的子目录时，报告标记为不完整。
 
+`--max-bytes` 在读取前预留源码和忽略规则的字节数。报告的源码字节统计只包含已通过读取与身份核验的文件。达到 Finding 数量上限后，无新增 Finding 的文件仍计入行统计。
+
 Finding、错误位置和跳过说明使用项目相对路径，路径分隔符为 `/`。无效的 `.gitignore` 规则只报告位置，不附规则原文。最多保留各 1,024 条错误和跳过明细，两类明细的文本合计最多 512 KiB。报告保留总计数，并说明省略数量。Finding 路径合计超过 8 MiB 时，当前文件的行统计和 Finding 不发布，扫描标记为不完整。
 
 ## 证据

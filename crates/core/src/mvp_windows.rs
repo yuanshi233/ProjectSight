@@ -175,6 +175,7 @@ pub(crate) struct Identity {
     pub(crate) length: u64,
     pub(crate) links: u32,
     pub(crate) change_time: i64,
+    last_write_time: i64,
 }
 
 #[derive(Debug)]
@@ -498,7 +499,7 @@ impl Directory {
             if status == STATUS_NO_MORE_FILES {
                 return Ok(());
             }
-            if status < 0 || io_status.information > buffer.len() {
+            if status != 0 || io_status.information > buffer.len() {
                 return Err(ScanError::new(
                     "directory_read_failed",
                     "<directory>",
@@ -507,32 +508,44 @@ impl Directory {
             }
             let mut offset = 0usize;
             loop {
-                let end = offset
-                    .checked_add(size_of::<FullDirectoryInfo>())
+                let name_start = offset
+                    .checked_add(offset_of!(FullDirectoryInfo, file_name))
                     .ok_or_else(|| {
                         ScanError::new("directory_read_failed", "<directory>", "entry overflow")
                     })?;
-                if end > io_status.information {
+                if name_start > io_status.information {
                     return Err(ScanError::new(
                         "directory_read_failed",
                         "<directory>",
                         "truncated directory entry",
                     ));
                 }
-                // SAFETY: bounds above cover the fixed header; unaligned reads handle kernel packing.
-                let entry = unsafe {
-                    buffer
-                        .as_ptr()
-                        .add(offset)
-                        .cast::<FullDirectoryInfo>()
-                        .read_unaligned()
+                // Decode fixed fields without requiring padding after the final name.
+                let read_u32 = |field| {
+                    let start = offset + field;
+                    let mut bytes = [0; 4];
+                    bytes.copy_from_slice(&buffer[start..start + 4]);
+                    u32::from_le_bytes(bytes)
                 };
-                let name_start = offset + offset_of!(FullDirectoryInfo, file_name);
-                let name_bytes = entry.file_name_length as usize;
-                if !name_bytes.is_multiple_of(2)
-                    || name_start
-                        .checked_add(name_bytes)
-                        .is_none_or(|end| end > io_status.information)
+                let next_offset = read_u32(offset_of!(FullDirectoryInfo, next_entry_offset));
+                let record_end = if next_offset == 0 {
+                    io_status.information
+                } else {
+                    offset
+                        .checked_add(next_offset as usize)
+                        .filter(|next| *next >= name_start && *next < io_status.information)
+                        .ok_or_else(|| {
+                            ScanError::new(
+                                "directory_read_failed",
+                                "<directory>",
+                                "invalid next directory entry offset",
+                            )
+                        })?
+                };
+                let name_bytes = read_u32(offset_of!(FullDirectoryInfo, file_name_length)) as usize;
+                if name_bytes == 0
+                    || !name_bytes.is_multiple_of(2)
+                    || name_bytes > record_end - name_start
                 {
                     return Err(ScanError::new(
                         "directory_read_failed",
@@ -540,32 +553,23 @@ impl Directory {
                         "invalid directory entry name",
                     ));
                 }
-                // SAFETY: name bounds were checked above; this copies the UTF-16 code units.
-                let name = unsafe {
-                    OsString::from_wide(std::slice::from_raw_parts(
-                        buffer.as_ptr().add(name_start).cast::<u16>(),
-                        name_bytes / 2,
-                    ))
-                };
+                let wide_name: Vec<_> = buffer[name_start..name_start + name_bytes]
+                    .chunks_exact(2)
+                    .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                    .collect();
+                let name = OsString::from_wide(&wide_name);
                 if name != "." && name != ".." {
+                    let attributes = read_u32(offset_of!(FullDirectoryInfo, attributes));
                     visitor(DirectoryEntry {
                         name,
-                        is_directory: entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
-                        is_reparse_point: entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
+                        is_directory: attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+                        is_reparse_point: attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
                     })?;
                 }
-                if entry.next_entry_offset == 0 {
+                if next_offset == 0 {
                     break;
                 }
-                offset = offset
-                    .checked_add(entry.next_entry_offset as usize)
-                    .ok_or_else(|| {
-                        ScanError::new(
-                            "directory_read_failed",
-                            "<directory>",
-                            "entry offset overflow",
-                        )
-                    })?;
+                offset = record_end;
             }
         }
     }
@@ -612,7 +616,7 @@ fn identity(handle: Handle, path: &Path) -> Result<Identity, ScanError> {
                 size_of::<StandardInfo>() as u32,
             ) != 0
     };
-    if !valid || standard.delete_pending != 0 || standard.end_of_file < 0 {
+    if !valid {
         // SAFETY: GetLastError has no preconditions and is called before other Win32 calls.
         let detail = unsafe { GetLastError() };
         return Err(error(
@@ -621,12 +625,20 @@ fn identity(handle: Handle, path: &Path) -> Result<Identity, ScanError> {
             format!("object identity unavailable (Win32={detail})"),
         ));
     }
+    if standard.delete_pending != 0 || standard.end_of_file < 0 {
+        return Err(error(
+            "identity_failed",
+            path,
+            "object is pending deletion or has an invalid length",
+        ));
+    }
     Ok(Identity {
         volume_serial_number: id.volume_serial_number,
         file_id: id.file_id,
         length: standard.end_of_file as u64,
         links: standard.number_of_links,
         change_time: basic.change_time,
+        last_write_time: basic.last_write_time,
     })
 }
 
@@ -635,22 +647,31 @@ impl File {
         identity(self.handle.0, path)
     }
 
-    pub(crate) fn read_to_end(&self, maximum: u64, path: &Path) -> Result<Vec<u8>, ScanError> {
-        if self.identity(path)?.length > maximum {
-            return Err(error("file_too_large", path, "file exceeds its byte limit"));
+    pub(crate) fn read_to_end(
+        &self,
+        expected_length: u64,
+        path: &Path,
+    ) -> Result<Vec<u8>, ScanError> {
+        if self.identity(path)?.length != expected_length {
+            return Err(error(
+                "source_changed",
+                path,
+                "file length changed before reading",
+            ));
         }
-        let maximum = usize::try_from(maximum)
+        let length = usize::try_from(expected_length)
             .map_err(|_| error("resource_limit", path, "file limit exceeds address space"))?;
-        let mut result = Vec::with_capacity(maximum.min(64 * 1024));
+        let mut result = Vec::with_capacity(length.min(64 * 1024));
         let mut buffer = [0u8; 64 * 1024];
-        loop {
+        while result.len() < length {
+            let request = (length - result.len()).min(buffer.len());
             let mut count = 0u32;
             // SAFETY: the file is synchronous and readable; the buffer is writable for the stated size.
             let success = unsafe {
                 ReadFile(
                     self.handle.0,
                     buffer.as_mut_ptr().cast(),
-                    buffer.len() as u32,
+                    request as u32,
                     &mut count,
                     ptr::null_mut(),
                 )
@@ -664,24 +685,59 @@ impl File {
                 ));
             }
             if count == 0 {
-                return Ok(result);
+                return Err(error(
+                    "source_changed",
+                    path,
+                    "file ended before its observed length",
+                ));
             }
-            if result
-                .len()
-                .checked_add(count as usize)
-                .is_none_or(|length| length > maximum)
-            {
-                return Err(error("file_too_large", path, "file exceeds its byte limit"));
+            if count as usize > request {
+                return Err(error(
+                    "read_failed",
+                    path,
+                    "read size exceeded the requested buffer",
+                ));
             }
             result.extend_from_slice(&buffer[..count as usize]);
         }
+        Ok(result)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use std::fs;
+
+    #[test]
+    fn enumerates_multiple_native_batches_in_full() {
+        let root = std::env::temp_dir().join(format!(
+            "projectsight-mvp-windows-directory-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).expect("create test root");
+        let expected: BTreeSet<_> = (0..256)
+            .map(|index| format!("file-{index:03}-{}.txt", "a".repeat(150)))
+            .map(OsString::from)
+            .collect();
+        for name in &expected {
+            fs::write(root.join(name), []).expect("write fixture");
+        }
+        let directory = Directory::open_root(&root).expect("open NTFS root");
+        let mut actual = BTreeSet::new();
+        directory
+            .visit_entries(|entry| {
+                assert!(!entry.is_directory);
+                assert!(!entry.is_reparse_point);
+                assert!(actual.insert(entry.name));
+                Ok(())
+            })
+            .expect("enumerate directory");
+        drop(directory);
+        fs::remove_dir_all(root).expect("clean test root");
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn opens_and_reads_through_directory_handles() {

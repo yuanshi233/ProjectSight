@@ -21,6 +21,98 @@ pub struct ScanHistoryEntry {
     pub summary: ScanSummary,
 }
 
+/// Prepares the final component of the desktop app data directory on local NTFS.
+/// Its parent must already exist and every ancestor must pass restricted validation.
+#[cfg(windows)]
+pub fn prepare_desktop_data_dir(data_dir: &Path) -> Result<(), ScanError> {
+    use crate::mvp_windows::Directory;
+
+    let (parent, name) = desktop_path_parts(data_dir)?;
+    let directory = Directory::open_root(parent, None)?;
+    let opened = directory.open_or_create_directory(name, data_dir)?;
+    // Confirm the final name still refers to the directory reached by the handle.
+    let reopened = Directory::open_root(data_dir, None)?;
+    if opened.object_id(data_dir)? != reopened.object_id(data_dir)? {
+        return Err(database_error(
+            "app_data_unavailable",
+            data_dir,
+            "应用数据目录在初始化期间发生变化",
+        ));
+    }
+    Ok(())
+}
+
+/// Checks the desktop database and SQLite sidecars that currently exist.
+/// The parent must exist. SQLite later opens by name, so this preflight does
+/// not prevent a concurrent replacement after validation.
+#[cfg(windows)]
+pub fn validate_desktop_database(database: &Path) -> Result<(), ScanError> {
+    use crate::mvp_windows::Directory;
+    use std::ffi::OsStr;
+
+    const DATABASE: &str = "scan-preview.sqlite3";
+    let (parent, name) = desktop_path_parts(database)?;
+    if name != OsStr::new(DATABASE) {
+        return Err(database_error(
+            "database_path_invalid",
+            database,
+            "桌面预览数据库必须使用固定文件名",
+        ));
+    }
+    let directory = Directory::open_root(parent, None)?;
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let name = format!("{DATABASE}{suffix}");
+        let path = parent.join(&name);
+        let file = match directory.open_file(OsStr::new(&name), &path) {
+            Ok(file) => file,
+            Err(error) if error.code == "root_missing" => continue,
+            Err(error) => return Err(error),
+        };
+        if file.identity(&path)?.links != 1 {
+            return Err(database_error(
+                "database_multiple_links",
+                &path,
+                "桌面预览数据库及其辅助文件必须只有一个硬链接",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn desktop_path_parts(path: &Path) -> Result<(&Path, &std::ffi::OsStr), ScanError> {
+    if path.is_absolute()
+        && !has_directory_suffix(path)
+        && let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+    {
+        return Ok((parent, name));
+    }
+    Err(database_error(
+        "database_path_invalid",
+        path,
+        "桌面预览需要绝对本地路径和明确的文件或目录名",
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn prepare_desktop_data_dir(data_dir: &Path) -> Result<(), ScanError> {
+    Err(unsupported_desktop_database(data_dir))
+}
+
+#[cfg(not(windows))]
+pub fn validate_desktop_database(database: &Path) -> Result<(), ScanError> {
+    Err(unsupported_desktop_database(database))
+}
+
+#[cfg(not(windows))]
+fn unsupported_desktop_database(path: &Path) -> ScanError {
+    database_error(
+        "unsupported_platform",
+        path,
+        "此平台没有桌面预览数据库的受限文件系统后端",
+    )
+}
+
 /// Appends one complete report to an explicitly selected Preview database.
 ///
 /// This is an isolated preview format, not the T02 product persistence schema.

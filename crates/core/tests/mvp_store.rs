@@ -35,6 +35,102 @@ impl Drop for Scratch {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn desktop_database_preflight_accepts_missing_and_regular_files() {
+    let scratch = Scratch::new();
+    let directory = scratch.join("desktop");
+    let database = directory.join("scan-preview.sqlite3");
+    assert_eq!(
+        store::validate_desktop_database(&database)
+            .unwrap_err()
+            .code,
+        "root_missing"
+    );
+    assert!(store::prepare_desktop_data_dir(&directory.join("nested")).is_err());
+    assert!(!directory.exists());
+    store::prepare_desktop_data_dir(&directory).unwrap();
+    store::prepare_desktop_data_dir(&directory).unwrap();
+    store::validate_desktop_database(&database).unwrap();
+    assert!(!database.exists());
+    store::append_scan_report(&database, &sample_report()).unwrap();
+    for suffix in ["-journal", "-wal", "-shm"] {
+        fs::write(
+            directory.join(format!("scan-preview.sqlite3{suffix}")),
+            "fixture",
+        )
+        .unwrap();
+    }
+    store::validate_desktop_database(&database).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_database_preflight_rejects_nonregular_and_multiply_linked_files() {
+    let scratch = Scratch::new();
+    let database = scratch.join("scan-preview.sqlite3");
+    let regular = scratch.join("regular.fixture");
+    fs::write(&regular, "fixture").unwrap();
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let path = scratch.join(format!("scan-preview.sqlite3{suffix}"));
+        fs::create_dir(&path).unwrap();
+        assert_eq!(
+            store::validate_desktop_database(&database)
+                .unwrap_err()
+                .code,
+            "not_regular_file"
+        );
+        fs::remove_dir(&path).unwrap();
+        fs::hard_link(&regular, &path).unwrap();
+        assert_eq!(
+            store::validate_desktop_database(&database)
+                .unwrap_err()
+                .code,
+            "database_multiple_links"
+        );
+        fs::remove_file(&path).unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_database_preflight_refuses_junction_directories() {
+    let scratch = Scratch::new();
+    let ordinary = scratch.join("ordinary");
+    fs::create_dir(&ordinary).unwrap();
+    let output = std::process::Command::new("cmd.exe")
+        .current_dir(&scratch.0)
+        .args(["/d", "/c", "mklink", "/J", "linked", "ordinary"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let linked = scratch.join("linked");
+    for result in [
+        store::validate_desktop_database(&linked.join("scan-preview.sqlite3")),
+        store::prepare_desktop_data_dir(&linked),
+        store::prepare_desktop_data_dir(&linked.join("new")),
+    ] {
+        assert_eq!(result.unwrap_err().code, "reparse_point");
+    }
+    assert_eq!(fs::read_dir(ordinary).unwrap().count(), 0);
+    fs::remove_dir(linked).unwrap();
+}
+
+#[cfg(not(windows))]
+#[test]
+fn desktop_database_preflight_refuses_unsupported_platforms() {
+    let scratch = Scratch::new();
+    let directory = scratch.join("desktop");
+    let database = directory.join("scan-preview.sqlite3");
+    for result in [
+        store::prepare_desktop_data_dir(&directory),
+        store::validate_desktop_database(&database),
+    ] {
+        assert_eq!(result.unwrap_err().code, "unsupported_platform");
+    }
+    assert!(!directory.exists());
+}
+
 fn sample_report() -> ScanReport {
     ScanReport {
         schema_version: MVP_SCHEMA_VERSION.to_owned(),

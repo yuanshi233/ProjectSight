@@ -22,10 +22,12 @@ const FILE_TRAVERSE: u32 = 0x0020;
 const SYNCHRONIZE: u32 = 0x0010_0000;
 const FILE_SHARE_ALL: u32 = 7;
 const FILE_OPEN: u32 = 1;
+const FILE_OPEN_IF: u32 = 3;
 const FILE_DIRECTORY_FILE: u32 = 1;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const FILE_TYPE_DISK: u32 = 1;
 // WinNT.h: OBJ_DONT_REPARSE = 0x00001000, OBJ_CASE_INSENSITIVE = 0x00000040.
@@ -238,12 +240,12 @@ fn wide_component(name: &OsStr) -> Result<Vec<u16>, ScanError> {
     Ok(wide)
 }
 
-fn open_with_access(
+fn open_with_disposition(
     parent: Handle,
     name: &mut [u16],
     directory: bool,
     path: &Path,
-    _traverse_only: bool,
+    disposition: u32,
 ) -> Result<OwnedHandle, ScanError> {
     let byte_length = (name.len() * 2) as u16;
     let mut object_name = UnicodeString {
@@ -279,9 +281,13 @@ fn open_with_access(
             &mut attributes,
             &mut io_status,
             ptr::null(),
-            0,
+            if disposition == FILE_OPEN_IF {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                0
+            },
             FILE_SHARE_ALL,
-            FILE_OPEN,
+            disposition,
             FILE_OPEN_REPARSE_POINT
                 | FILE_SYNCHRONOUS_IO_NONALERT
                 | if directory { FILE_DIRECTORY_FILE } else { 0 },
@@ -347,7 +353,7 @@ fn open_native(
     directory: bool,
     path: &Path,
 ) -> Result<OwnedHandle, ScanError> {
-    open_with_access(parent, name, directory, path, false)
+    open_with_disposition(parent, name, directory, path, FILE_OPEN)
 }
 
 impl Directory {
@@ -523,6 +529,22 @@ impl Directory {
         })
     }
 
+    pub(crate) fn open_or_create_directory(
+        &self,
+        name: &OsStr,
+        path: &Path,
+    ) -> Result<Self, ScanError> {
+        Ok(Self {
+            handle: open_with_disposition(
+                self.handle.0,
+                &mut wide_component(name)?,
+                true,
+                path,
+                FILE_OPEN_IF,
+            )?,
+        })
+    }
+
     pub(crate) fn open_file(&self, name: &OsStr, path: &Path) -> Result<File, ScanError> {
         Ok(File {
             handle: open_native(self.handle.0, &mut wide_component(name)?, false, path)?,
@@ -531,6 +553,10 @@ impl Directory {
 
     pub(crate) fn identity(&self) -> Result<Identity, ScanError> {
         identity(self.handle.0, Path::new("<directory>"))
+    }
+
+    pub(crate) fn object_id(&self, path: &Path) -> Result<DirectoryObjectId, ScanError> {
+        directory_object_id(self.handle.0, path)
     }
 
     pub(crate) fn visit_entries(

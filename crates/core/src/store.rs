@@ -74,8 +74,9 @@ async fn save_on_connection(
     json: &str,
     timestamp: i64,
 ) -> Result<(), ScanError> {
+    // Reserve the writer before reading the schema so SQLite can wait for other writers.
     let mut transaction = connection
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| sql_error("database_transaction_failed", path, error))?;
     let result = async {
@@ -137,6 +138,19 @@ async fn migrate(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     path: &Path,
 ) -> Result<(), ScanError> {
+    let has_existing_schema: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sqlite_schema)")
+            .fetch_one(&mut **transaction)
+            .await
+            .map_err(|error| sql_error("database_schema_read_failed", path, error))?;
+    if has_existing_schema {
+        return Err(database_error(
+            "database_schema_invalid",
+            path,
+            "版本为 0 的数据库已有 schema，拒绝初始化为 Preview 数据库",
+        ));
+    }
+
     sqlx::query(
         "CREATE TABLE preview_runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

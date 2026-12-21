@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use projectsight_core::{
     MVP_SCHEMA_VERSION, MVP_TOOL_VERSION, ScanReport, ScanSummary, report, store,
@@ -160,6 +160,47 @@ fn store_appends_duplicate_reports_in_a_real_sqlite_database() {
 }
 
 #[test]
+fn store_waits_for_active_writer_before_reading_schema() {
+    let scratch = Scratch::new();
+    let database = scratch.join("preview.sqlite");
+    store::save_scan_report(&database, &sample_report()).unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let options = SqliteConnectOptions::new().filename(&database);
+    let mut connection = runtime
+        .block_on(SqliteConnection::connect_with(&options))
+        .unwrap();
+    let writer = runtime
+        .block_on(connection.begin_with("BEGIN IMMEDIATE"))
+        .unwrap();
+    std::thread::scope(|threads| {
+        let (finished, result) = std::sync::mpsc::channel();
+        let database = &database;
+        threads.spawn(move || {
+            finished
+                .send(store::save_scan_report(database, &sample_report()))
+                .unwrap();
+        });
+
+        // A deferred transaction can read the schema but cannot upgrade its lock.
+        let early_result = result.recv_timeout(Duration::from_secs(1));
+        runtime.block_on(writer.commit()).unwrap();
+        early_result
+            .unwrap_or_else(|_| result.recv().unwrap())
+            .unwrap();
+    });
+
+    let rows: i64 = runtime
+        .block_on(
+            sqlx::query_scalar("SELECT COUNT(*) FROM preview_runs").fetch_one(&mut connection),
+        )
+        .unwrap();
+    assert_eq!(rows, 2);
+}
+
+#[test]
 fn store_rejects_invalid_paths_without_modifying_existing_data() {
     let scratch = Scratch::new();
     let missing = scratch.join("missing/preview.sqlite");
@@ -212,5 +253,50 @@ fn store_rolls_back_migration_when_existing_schema_is_incompatible() {
             .unwrap();
         assert_eq!(columns.len(), 1);
         assert_eq!(columns[0].get::<String, _>("name"), "unexpected");
+    });
+}
+
+#[test]
+fn store_preserves_unrecognized_version_zero_database() {
+    let scratch = Scratch::new();
+    let database = scratch.join("unrecognized.sqlite");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let options = SqliteConnectOptions::new()
+        .filename(&database)
+        .create_if_missing(true);
+    let mut connection = runtime.block_on(async {
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::query("CREATE TABLE existing_data (value TEXT NOT NULL)")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO existing_data VALUES ('keep me')")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        connection
+    });
+
+    let error = store::save_scan_report(&database, &sample_report()).unwrap_err();
+    assert_eq!(error.code, "database_schema_invalid");
+    runtime.block_on(async {
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        let tables: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_schema ORDER BY name")
+                .fetch_all(&mut connection)
+                .await
+                .unwrap();
+        let value: String = sqlx::query_scalar("SELECT value FROM existing_data")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(version, 0);
+        assert_eq!(tables, ["existing_data"]);
+        assert_eq!(value, "keep me");
     });
 }

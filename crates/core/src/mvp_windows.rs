@@ -4,12 +4,14 @@
 //! the kernel's object identity; callers must compare it after reading.
 
 use crate::ScanError;
+use crate::scan::{DirectoryObjectId, check_cancelled};
 use std::{
     ffi::{OsStr, OsString, c_void},
     mem::{offset_of, size_of},
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, Prefix},
     ptr,
+    sync::atomic::AtomicBool,
 };
 
 type Handle = *mut c_void;
@@ -349,7 +351,62 @@ fn open_native(
 }
 
 impl Directory {
-    pub(crate) fn open_root(path: &Path) -> Result<Self, ScanError> {
+    pub(crate) fn open_root(
+        path: &Path,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Self, ScanError> {
+        Self::open_root_inner(path, cancelled, None)
+    }
+
+    pub(crate) fn open_preview_root(
+        path: &Path,
+        app_data: &Path,
+        cancelled: Option<&AtomicBool>,
+        selected_id: Option<DirectoryObjectId>,
+    ) -> Result<(Self, DirectoryObjectId), ScanError> {
+        let mut project_chain = Vec::new();
+        let project =
+            Self::open_root_inner(path, cancelled, Some(&mut project_chain)).map_err(|error| {
+                hide_root_error(error, "could not verify the selected project directory")
+            })?;
+        let project_id = *project_chain.last().expect("root identity was collected");
+        if selected_id.is_some_and(|expected| expected != project_id) {
+            return Err(ScanError::new(
+                "project_root_changed",
+                ".",
+                "the selected project directory has changed",
+            ));
+        }
+        let mut data_chain = Vec::new();
+        Self::open_root_inner(app_data, cancelled, Some(&mut data_chain)).map_err(|error| {
+            if error.code == "scan_cancelled" {
+                error
+            } else {
+                ScanError::new(
+                    "app_data_unavailable",
+                    ".",
+                    "could not verify the application data directory",
+                )
+            }
+        })?;
+        let data_id = data_chain.last().expect("root identity was collected");
+        check_cancelled(cancelled)?;
+        if project_chain.contains(data_id) || data_chain.contains(&project_id) {
+            return Err(ScanError::new(
+                "project_overlaps_app_data",
+                ".",
+                "project and application data directories overlap",
+            ));
+        }
+        Ok((project, project_id))
+    }
+
+    fn open_root_inner(
+        path: &Path,
+        cancelled: Option<&AtomicBool>,
+        mut chain: Option<&mut Vec<DirectoryObjectId>>,
+    ) -> Result<Self, ScanError> {
+        check_cancelled(cancelled)?;
         let mut components = path.components();
         let disk = match components.next() {
             Some(Component::Prefix(prefix)) => match prefix.kind() {
@@ -403,6 +460,10 @@ impl Directory {
                 )
             })?;
         for component in components {
+            check_cancelled(cancelled)?;
+            if let Some(chain) = chain.as_mut() {
+                chain.push(directory_object_id(handle.0, path)?);
+            }
             let Component::Normal(name) = component else {
                 return Err(error("invalid_path", path, "unsupported root component"));
             };
@@ -415,6 +476,7 @@ impl Directory {
                     )
                 })?;
         }
+        check_cancelled(cancelled)?;
         handle = open_native(handle.0, &mut [], true, path).map_err(|error| {
             ScanError::new(
                 error.code,
@@ -449,6 +511,9 @@ impl Directory {
                 "the preview requires NTFS",
             ));
         }
+        if let Some(chain) = chain {
+            chain.push(directory_object_id(handle.0, path)?);
+        }
         Ok(Self { handle })
     }
 
@@ -470,11 +535,13 @@ impl Directory {
 
     pub(crate) fn visit_entries(
         &self,
+        cancelled: Option<&AtomicBool>,
         mut visitor: impl FnMut(DirectoryEntry) -> Result<(), ScanError>,
     ) -> Result<(), ScanError> {
         let mut buffer = vec![0u8; 64 * 1024];
         let mut restart = 1u8;
         loop {
+            check_cancelled(cancelled)?;
             let mut io_status = IoStatusBlock {
                 status: 0,
                 information: 0,
@@ -559,6 +626,7 @@ impl Directory {
                     .collect();
                 let name = OsString::from_wide(&wide_name);
                 if name != "." && name != ".." {
+                    check_cancelled(cancelled)?;
                     let attributes = read_u32(offset_of!(FullDirectoryInfo, attributes));
                     visitor(DirectoryEntry {
                         name,
@@ -573,6 +641,38 @@ impl Directory {
             }
         }
     }
+}
+
+fn hide_root_error(error: ScanError, message: &str) -> ScanError {
+    if error.code == "scan_cancelled" {
+        error
+    } else {
+        ScanError::new(error.code, ".", message)
+    }
+}
+
+fn directory_object_id(handle: Handle, path: &Path) -> Result<DirectoryObjectId, ScanError> {
+    let mut id = FileIdInfo {
+        volume_serial_number: 0,
+        file_id: [0; 16],
+    };
+    // SAFETY: the live directory handle is queried with a writable SDK FileIdInfo.
+    let valid = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            18,
+            (&mut id as *mut FileIdInfo).cast(),
+            size_of::<FileIdInfo>() as u32,
+        ) != 0
+    };
+    if !valid {
+        return Err(error(
+            "identity_failed",
+            path,
+            "directory identity unavailable",
+        ));
+    }
+    Ok((id.volume_serial_number, id.file_id))
 }
 
 fn identity(handle: Handle, path: &Path) -> Result<Identity, ScanError> {
@@ -651,7 +751,9 @@ impl File {
         &self,
         expected_length: u64,
         path: &Path,
+        cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<u8>, ScanError> {
+        check_cancelled(cancelled)?;
         if self.identity(path)?.length != expected_length {
             return Err(error(
                 "source_changed",
@@ -664,6 +766,7 @@ impl File {
         let mut result = Vec::with_capacity(length.min(64 * 1024));
         let mut buffer = [0u8; 64 * 1024];
         while result.len() < length {
+            check_cancelled(cancelled)?;
             let request = (length - result.len()).min(buffer.len());
             let mut count = 0u32;
             // SAFETY: the file is synchronous and readable; the buffer is writable for the stated size.
@@ -700,6 +803,7 @@ impl File {
             }
             result.extend_from_slice(&buffer[..count as usize]);
         }
+        check_cancelled(cancelled)?;
         Ok(result)
     }
 }
@@ -724,10 +828,10 @@ mod tests {
         for name in &expected {
             fs::write(root.join(name), []).expect("write fixture");
         }
-        let directory = Directory::open_root(&root).expect("open NTFS root");
+        let directory = Directory::open_root(&root, None).expect("open NTFS root");
         let mut actual = BTreeSet::new();
         directory
-            .visit_entries(|entry| {
+            .visit_entries(None, |entry| {
                 assert!(!entry.is_directory);
                 assert!(!entry.is_reparse_point);
                 assert!(actual.insert(entry.name));
@@ -749,10 +853,10 @@ mod tests {
         fs::create_dir(&root).expect("create test root");
         fs::write(root.join("hello.txt"), b"hello\r\nworld").expect("write fixture");
         fs::create_dir(root.join("nested")).expect("create nested fixture");
-        let directory = Directory::open_root(&root).expect("open NTFS root");
+        let directory = Directory::open_root(&root, None).expect("open NTFS root");
         let mut entries = Vec::new();
         directory
-            .visit_entries(|entry| {
+            .visit_entries(None, |entry| {
                 entries.push(entry.name);
                 Ok(())
             })
@@ -765,11 +869,11 @@ mod tests {
         let before = file.identity(&root).expect("identity before read");
         assert_eq!(before.length, 12);
         assert_eq!(
-            file.read_to_end(12, &root).expect("read file"),
+            file.read_to_end(12, &root, None).expect("read file"),
             b"hello\r\nworld"
         );
         assert_eq!(file.identity(&root).expect("identity after read"), before);
-        assert!(file.read_to_end(11, &root).is_err());
+        assert!(file.read_to_end(11, &root, None).is_err());
         fs::remove_dir_all(root).expect("clean test root");
     }
 }

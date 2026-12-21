@@ -1,7 +1,10 @@
 //! Bounded, read-only preview scan. This is not a T01/T03 acceptance claim.
 
 use crate::{ScanError, ScanOptions, ScanReport};
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 #[cfg(windows)]
 use crate::{
@@ -16,7 +19,23 @@ use ignore::{
     gitignore::{Gitignore, GitignoreBuilder},
 };
 #[cfg(windows)]
-use std::{collections::BTreeMap, ffi::OsStr, num::NonZeroUsize, path::PathBuf};
+use std::{collections::BTreeMap, ffi::OsStr, num::NonZeroUsize};
+
+pub(crate) type DirectoryObjectId = (u64, [u8; 16]);
+type PreviewBoundary<'a> = (&'a Path, Option<DirectoryObjectId>);
+
+/// A project selected and verified by the Windows preview backend.
+#[derive(Clone)]
+pub struct PreviewProject {
+    root: PathBuf,
+    id: DirectoryObjectId,
+}
+
+impl PreviewProject {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+}
 
 #[cfg(windows)]
 const MAX_DISCOVERED: usize = 250_000;
@@ -47,7 +66,7 @@ struct Matcher {
 }
 
 #[cfg(windows)]
-struct Scanner<'a> {
+struct Scanner<'a, 'observer> {
     root: &'a Path,
     options: &'a ScanOptions,
     report: ScanReport,
@@ -62,6 +81,17 @@ struct Scanner<'a> {
     diagnostic_text_bytes: usize,
     retained_skips: u64,
     finding_path_bytes: usize,
+    cancelled: Option<&'a AtomicBool>,
+    progress: Option<&'observer mut dyn FnMut(ScanProgress)>,
+}
+
+/// Cumulative counters from the preview scan, with no paths or estimated total.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanProgress {
+    pub files: u64,
+    pub directories: u64,
+    pub bytes: u64,
+    pub skipped_entries: u64,
 }
 
 /// Scans a local directory through the platform's restricted handles.
@@ -78,6 +108,130 @@ pub fn scan_directory_with_output(
     options: &ScanOptions,
     output: Option<&Path>,
 ) -> Result<ScanReport, ScanError> {
+    scan_directory_inner(root, options, output, None, None, None)
+}
+
+/// Reports cumulative progress on the scanning thread and stops cooperatively.
+/// Set the cancellation flag once and leave it set until this call returns.
+/// A cancelled scan returns `scan_cancelled` without a partial report.
+pub fn scan_directory_observed(
+    root: &Path,
+    options: &ScanOptions,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(ScanProgress),
+) -> Result<ScanReport, ScanError> {
+    observe_directory(root, None, options, cancelled, &mut progress)
+}
+
+/// Checks that the Windows preview root and application data are separate.
+pub fn validate_preview_root(root: &Path, app_data: &Path) -> Result<(), ScanError> {
+    select_preview_project(root, app_data).map(drop)
+}
+
+/// Verifies directory separation and records the selected project identity.
+pub fn select_preview_project(root: &Path, app_data: &Path) -> Result<PreviewProject, ScanError> {
+    #[cfg(windows)]
+    {
+        let (_, id) = Directory::open_preview_root(root, app_data, None, None)?;
+        Ok(PreviewProject {
+            root: root.to_path_buf(),
+            id,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (root, app_data);
+        Err(unsupported_platform("."))
+    }
+}
+
+/// Rechecks the selected identity and application data separation before saving.
+pub fn validate_selected_preview_project(
+    project: &PreviewProject,
+    app_data: &Path,
+) -> Result<(), ScanError> {
+    #[cfg(windows)]
+    {
+        Directory::open_preview_root(project.root(), app_data, None, Some(project.id)).map(drop)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (project, app_data);
+        Err(unsupported_platform("."))
+    }
+}
+
+/// Scans the same restricted root handle used to check application data separation.
+pub fn scan_preview_directory_observed(
+    root: &Path,
+    app_data: &Path,
+    options: &ScanOptions,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(ScanProgress),
+) -> Result<ScanReport, ScanError> {
+    observe_directory(
+        root,
+        Some((app_data, None)),
+        options,
+        cancelled,
+        &mut progress,
+    )
+}
+
+/// Scans only if the opened project root still has its selected object identity.
+pub fn scan_selected_preview_project_observed(
+    project: &PreviewProject,
+    app_data: &Path,
+    options: &ScanOptions,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(ScanProgress),
+) -> Result<ScanReport, ScanError> {
+    observe_directory(
+        project.root(),
+        Some((app_data, Some(project.id))),
+        options,
+        cancelled,
+        &mut progress,
+    )
+}
+
+fn observe_directory(
+    root: &Path,
+    preview: Option<PreviewBoundary<'_>>,
+    options: &ScanOptions,
+    cancelled: &AtomicBool,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<ScanReport, ScanError> {
+    scan_directory_inner(
+        root,
+        options,
+        None,
+        Some(cancelled),
+        Some(progress),
+        preview,
+    )
+    .map_err(|mut error| {
+        error.path = ".".to_owned();
+        error
+    })
+}
+
+pub(crate) fn check_cancelled(cancelled: Option<&AtomicBool>) -> Result<(), ScanError> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(ScanError::new("scan_cancelled", ".", "scan cancelled"));
+    }
+    Ok(())
+}
+
+fn scan_directory_inner(
+    root: &Path,
+    options: &ScanOptions,
+    output: Option<&Path>,
+    cancelled: Option<&AtomicBool>,
+    progress: Option<&mut dyn FnMut(ScanProgress)>,
+    preview: Option<PreviewBoundary<'_>>,
+) -> Result<ScanReport, ScanError> {
+    check_cancelled(cancelled)?;
     if !root.is_absolute()
         || root
             .components()
@@ -120,7 +274,7 @@ pub fn scan_directory_with_output(
             "preview limits exceed the configured safety ceiling",
         ));
     }
-    scan_platform(root, options, output)
+    scan_platform(root, options, output, cancelled, progress, preview)
 }
 
 #[cfg(not(windows))]
@@ -128,12 +282,20 @@ fn scan_platform(
     root: &Path,
     _options: &ScanOptions,
     _output: Option<&Path>,
+    _cancelled: Option<&AtomicBool>,
+    _progress: Option<&mut dyn FnMut(ScanProgress)>,
+    _preview: Option<PreviewBoundary<'_>>,
 ) -> Result<ScanReport, ScanError> {
-    Err(ScanError::new(
+    Err(unsupported_platform(root.to_string_lossy()))
+}
+
+#[cfg(not(windows))]
+fn unsupported_platform(path: impl Into<String>) -> ScanError {
+    ScanError::new(
         "unsupported_platform",
-        root.to_string_lossy(),
+        path,
         "the preview has no restricted-handle backend on this platform; ordinary opens are forbidden",
-    ))
+    )
 }
 
 #[cfg(windows)]
@@ -145,7 +307,7 @@ fn empty_report() -> ScanReport {
             unreadable_files: 0, skipped_entries: 0, physical_lines: 0, findings: 0,
             errors: 0, complete: true,
         }, extensions: Vec::new(), findings: Vec::new(), errors: Vec::new(),
-        limitations: vec!["0.1.0 Preview: Windows restricted-handle development preview only; not T01/T03 acceptance; cancellation and native race/platform acceptance are not verified.".to_owned()],
+        limitations: vec!["0.1.0 Preview: Windows restricted-handle development preview only; not T01/T03 acceptance; native race/platform acceptance is not verified.".to_owned()],
     }
 }
 
@@ -154,8 +316,26 @@ fn scan_platform(
     root: &Path,
     options: &ScanOptions,
     output: Option<&Path>,
+    cancelled: Option<&AtomicBool>,
+    progress: Option<&mut dyn FnMut(ScanProgress)>,
+    preview: Option<PreviewBoundary<'_>>,
 ) -> Result<ScanReport, ScanError> {
-    let directory = Directory::open_root(root)?;
+    let directory = if let Some((app_data, selected_id)) = preview {
+        Directory::open_preview_root(root, app_data, cancelled, selected_id)?.0
+    } else {
+        Directory::open_root(root, cancelled).map_err(|error| {
+            if cancelled.is_some() && error.code != "scan_cancelled" {
+                ScanError::new(
+                    error.code,
+                    ".",
+                    "could not open the selected project directory",
+                )
+            } else {
+                error
+            }
+        })?
+    };
+    check_cancelled(cancelled)?;
     directory
         .identity()
         .map_err(|error| ScanError::new(error.code, root.to_string_lossy(), error.message))?;
@@ -176,9 +356,12 @@ fn scan_platform(
         diagnostic_text_bytes: 0,
         retained_skips: 0,
         finding_path_bytes: 0,
+        cancelled,
+        progress,
     };
     scanner.report.summary.directories = 1;
-    scanner.visit(directory, root.to_path_buf(), Vec::new(), 0);
+    scanner.publish_progress();
+    scanner.visit(directory, root.to_path_buf(), Vec::new(), 0)?;
     scanner.report.extensions = scanner
         .extensions
         .into_iter()
@@ -203,6 +386,7 @@ fn scan_platform(
             "Diagnostic budget: {omitted_errors} error details and {omitted_skips} skip details omitted"
         ));
     }
+    check_cancelled(cancelled)?;
     Ok(scanner.report)
 }
 
@@ -237,7 +421,19 @@ fn report_path(root: &Path, path: &Path) -> String {
 }
 
 #[cfg(windows)]
-impl Scanner<'_> {
+impl Scanner<'_, '_> {
+    fn publish_progress(&mut self) {
+        if let Some(progress) = self.progress.as_mut() {
+            let summary = &self.report.summary;
+            progress(ScanProgress {
+                files: summary.files,
+                directories: summary.directories,
+                bytes: summary.bytes,
+                skipped_entries: summary.skipped_entries,
+            });
+        }
+    }
+
     fn error(&mut self, code: impl Into<String>, path: &Path, message: impl Into<String>) {
         self.report.summary.errors += 1;
         if self.report.errors.len() as u64 >= MAX_DIAGNOSTIC_DETAILS {
@@ -253,6 +449,7 @@ impl Scanner<'_> {
     }
     fn skip(&mut self, path: &Path, reason: &str) {
         self.report.summary.skipped_entries += 1;
+        self.publish_progress();
         if self.retained_skips >= MAX_DIAGNOSTIC_DETAILS {
             return;
         }
@@ -342,6 +539,9 @@ impl Scanner<'_> {
         }
         let mut rules = 0;
         for (index, line) in physical_lines(text).enumerate() {
+            if check_cancelled(self.cancelled).is_err() {
+                return None;
+            }
             if !line.is_empty() && !line.starts_with('#') {
                 rules += 1;
                 if line.len() > MAX_IGNORE_RULE_BYTES || rules > MAX_IGNORE_RULES {
@@ -361,6 +561,9 @@ impl Scanner<'_> {
                 );
                 return None;
             }
+        }
+        if check_cancelled(self.cancelled).is_err() {
+            return None;
         }
         match builder.build() {
             Ok(matcher) => Some(Matcher {
@@ -383,19 +586,21 @@ impl Scanner<'_> {
         path: PathBuf,
         mut matchers: Vec<Matcher>,
         depth: usize,
-    ) {
+    ) -> Result<(), ScanError> {
+        let cancelled = self.cancelled;
+        check_cancelled(cancelled)?;
         if self.fatal {
-            return;
+            return Ok(());
         }
         if let Err(error) = directory.identity() {
             self.error(error.code, &path, error.message);
-            return;
+            return Ok(());
         }
         let mut local_matcher = None;
         // Two bounded passes: the first finds and compiles a local .gitignore,
         // then the second visits entries immediately without retaining an
         // attacker-sized directory listing in memory.
-        let result = directory.visit_entries(|entry| {
+        let result = directory.visit_entries(cancelled, |entry| {
             if self.fatal {
                 return Err(ScanError::new(
                     "scan_stopped",
@@ -434,7 +639,7 @@ impl Scanner<'_> {
                                 "scan stopped after a resource limit",
                             ));
                         }
-                        let bytes = file.read_to_end(before.length, &file_path)?;
+                        let bytes = file.read_to_end(before.length, &file_path, cancelled)?;
                         if file.identity(&file_path)? != before {
                             return Err(ScanError::new(
                                 "source_changed",
@@ -444,9 +649,11 @@ impl Scanner<'_> {
                         }
                         Ok(bytes)
                     });
+                check_cancelled(cancelled)?;
                 match ignore_result {
                     Ok(bytes) => {
                         local_matcher = self.compile_ignore(&file_path, bytes);
+                        check_cancelled(cancelled)?;
                         if local_matcher.is_none() {
                             self.skip(
                                 &path,
@@ -476,16 +683,17 @@ impl Scanner<'_> {
             }
             Ok(())
         });
+        check_cancelled(cancelled)?;
         if let Err(error) = result {
             if error.code != "ignore_pruned" && error.code != "scan_stopped" {
                 self.error(error.code, &path, error.message);
             }
-            return;
+            return Ok(());
         }
         if let Some(matcher) = local_matcher {
             matchers.push(matcher);
         }
-        let result = directory.visit_entries(|entry| {
+        let result = directory.visit_entries(cancelled, |entry| {
             if self.fatal {
                 return Err(ScanError::new(
                     "scan_stopped",
@@ -549,20 +757,29 @@ impl Scanner<'_> {
                 match directory.open_directory(&entry.name, &child) {
                     Ok(child_directory) => {
                         self.report.summary.directories += 1;
-                        self.visit(child_directory, child, matchers.clone(), depth + 1);
+                        check_cancelled(cancelled)?;
+                        self.publish_progress();
+                        self.visit(child_directory, child, matchers.clone(), depth + 1)?;
                     }
                     Err(error) => self.error(error.code, &child, error.message),
                 }
             } else {
+                let files_before = self.report.summary.files;
                 self.file(&directory, &entry.name, &child);
+                check_cancelled(cancelled)?;
+                if self.report.summary.files != files_before {
+                    self.publish_progress();
+                }
             }
             Ok(())
         });
+        check_cancelled(cancelled)?;
         if let Err(error) = result
             && error.code != "scan_stopped"
         {
             self.error(error.code, &path, error.message);
         }
+        Ok(())
     }
     fn file(&mut self, directory: &Directory, name: &OsStr, path: &Path) {
         if self.file_entries >= self.options.max_files {
@@ -600,8 +817,9 @@ impl Scanner<'_> {
         if !self.reserve_read(path, before.length) {
             return;
         }
-        let bytes = match file.read_to_end(before.length, path) {
+        let bytes = match file.read_to_end(before.length, path, self.cancelled) {
             Ok(bytes) => bytes,
+            Err(error) if error.code == "scan_cancelled" => return,
             Err(error) => {
                 self.report.summary.unreadable_files += 1;
                 self.error(error.code, path, error.message);

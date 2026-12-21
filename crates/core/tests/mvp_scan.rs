@@ -1,9 +1,14 @@
 #![cfg(windows)]
 
-use projectsight_core::scan::scan_directory;
+use projectsight_core::scan::{
+    ScanProgress, scan_directory, scan_directory_observed, scan_preview_directory_observed,
+    scan_selected_preview_project_observed, select_preview_project, validate_preview_root,
+    validate_selected_preview_project,
+};
 use projectsight_core::{ScanOptions, ScanReport};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Fixture {
@@ -61,6 +66,175 @@ fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
 }
 fn scan(root: &Path, options: ScanOptions) -> ScanReport {
     scan_directory(root, &options).expect("scan report")
+}
+
+#[test]
+fn observed_progress_matches_the_completed_report() {
+    let fixture = Fixture::new("observed");
+    fixture.write("app/main.rs", "abc");
+    fixture.write("README.md", "hello");
+    fixture.write("app/.env", "excluded fixture");
+    let cancelled = AtomicBool::new(false);
+    let mut events = Vec::new();
+    let report = scan_directory_observed(
+        &fixture.root,
+        &ScanOptions::default(),
+        &cancelled,
+        |event| {
+            events.push(event);
+        },
+    )
+    .unwrap();
+
+    assert!(report.summary.complete, "{:?}", report.errors);
+    assert_eq!(
+        events.first(),
+        Some(&ScanProgress {
+            files: 0,
+            directories: 1,
+            bytes: 0,
+            skipped_entries: 0
+        })
+    );
+    assert!(events.windows(2).all(|pair| {
+        pair[0].files <= pair[1].files
+            && pair[0].directories <= pair[1].directories
+            && pair[0].bytes <= pair[1].bytes
+            && pair[0].skipped_entries <= pair[1].skipped_entries
+    }));
+    let summary = report.summary;
+    assert_eq!(
+        events.last(),
+        Some(&ScanProgress {
+            files: summary.files,
+            directories: summary.directories,
+            bytes: summary.bytes,
+            skipped_entries: summary.skipped_entries,
+        })
+    );
+    assert_eq!(
+        (
+            summary.files,
+            summary.directories,
+            summary.bytes,
+            summary.skipped_entries
+        ),
+        (2, 2, 8, 1)
+    );
+}
+
+#[test]
+fn observed_scan_stops_on_cancellation_and_returns_no_partial_report() {
+    let fixture = Fixture::new("cancelled");
+    fixture.write("first.txt", "first");
+    fixture.write("second.txt", "second");
+    let cancelled = AtomicBool::new(false);
+    let mut events = Vec::new();
+    let error = scan_directory_observed(
+        &fixture.root,
+        &ScanOptions::default(),
+        &cancelled,
+        |event| {
+            events.push(event);
+            if event.files == 1 {
+                cancelled.store(true, Ordering::Relaxed);
+            }
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(error.code, "scan_cancelled");
+    assert_eq!(error.path, ".");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].files, 1);
+    let error = scan_directory_observed(&fixture.root, &ScanOptions::default(), &cancelled, |_| {
+        panic!("a pre-cancelled scan must not send progress");
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "scan_cancelled");
+}
+
+#[test]
+fn preview_rejects_overlapping_application_data_before_scanning() {
+    let fixture = Fixture::new("preview-roots");
+    fixture.write("project/README.md", "hello");
+    fixture.write("app-data/history.sqlite", "fixture");
+    let project = fixture.root.join("project");
+    let app_data = fixture.root.join("app-data");
+    let options = ScanOptions::default();
+    let cancelled = AtomicBool::new(false);
+
+    for (root, data) in [
+        (&app_data, &app_data),
+        (&fixture.root, &app_data),
+        (&app_data, &fixture.root),
+    ] {
+        let error = validate_preview_root(root, data).unwrap_err();
+        assert_eq!(error.code, "project_overlaps_app_data");
+        assert_eq!(error.path, ".");
+        let error = scan_preview_directory_observed(root, data, &options, &cancelled, |_| {
+            panic!("an overlapping root must not send progress");
+        })
+        .unwrap_err();
+        assert_eq!(error.code, "project_overlaps_app_data");
+        assert_eq!(error.path, ".");
+    }
+    let error = validate_preview_root(&project, &fixture.root.join("missing-data")).unwrap_err();
+    assert_eq!(error.code, "app_data_unavailable");
+    assert_eq!(error.path, ".");
+
+    validate_preview_root(&project, &app_data).unwrap();
+    let report =
+        scan_preview_directory_observed(&project, &app_data, &options, &cancelled, |_| {}).unwrap();
+    assert!(report.summary.complete, "{:?}", report.errors);
+    assert_eq!((report.summary.files, report.summary.bytes), (1, 5));
+}
+
+#[test]
+fn selected_preview_project_requires_reselection_after_directory_replacement() {
+    let fixture = Fixture::new("selected-project");
+    fixture.write("project/README.md", "original");
+    let root = fixture.root.join("project");
+    let app_data = fixture.root.join("app-data");
+    fs::create_dir(&app_data).unwrap();
+    let options = ScanOptions::default();
+    let cancelled = AtomicBool::new(false);
+
+    let selected = select_preview_project(&root, &app_data).unwrap().clone();
+    assert_eq!(selected.root(), root.as_path());
+    validate_selected_preview_project(&selected, &app_data).unwrap();
+    let report =
+        scan_selected_preview_project_observed(&selected, &app_data, &options, &cancelled, |_| {})
+            .unwrap();
+    assert_eq!((report.summary.files, report.summary.bytes), (1, 8));
+
+    fs::rename(&root, fixture.root.join("archived-project")).unwrap();
+    fixture.write("project/README.md", "new");
+    let error = validate_selected_preview_project(&selected, &app_data).unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.path.as_str()),
+        ("project_root_changed", ".")
+    );
+    let error =
+        scan_selected_preview_project_observed(&selected, &app_data, &options, &cancelled, |_| {
+            panic!("a changed selection must not emit scan progress");
+        })
+        .unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.path.as_str()),
+        ("project_root_changed", ".")
+    );
+
+    let reselected = select_preview_project(&root, &app_data).unwrap();
+    let report = scan_selected_preview_project_observed(
+        &reselected,
+        &app_data,
+        &options,
+        &cancelled,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!((report.summary.files, report.summary.bytes), (1, 3));
 }
 
 #[test]

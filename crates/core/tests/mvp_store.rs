@@ -462,5 +462,136 @@ fn store_preserves_a_newer_schema_and_its_history() {
 
     let error = store::save_scan_report(&database, &report).unwrap_err();
     assert_eq!(error.code, "database_newer_schema");
+    assert_eq!(
+        store::list_scan_history(&database, None, 10)
+            .unwrap_err()
+            .code,
+        "database_newer_schema"
+    );
+    assert_eq!(
+        store::load_scan_report(&database, 1).unwrap_err().code,
+        "database_newer_schema"
+    );
     assert_eq!(fs::read(&database).unwrap(), before);
+}
+
+#[test]
+fn history_pages_committed_reports_and_reopens_legacy_rows() {
+    let scratch = Scratch::new();
+    let database = scratch.join("history.sqlite");
+    let old_report = sample_report();
+    store::save_scan_report(&database, &old_report).unwrap();
+    let mut new_report = sample_report();
+    new_report.summary.complete = false;
+    let second = store::append_scan_report(&database, &new_report).unwrap();
+    let third = store::append_scan_report(&database, &old_report).unwrap();
+    assert!(third > second);
+    let first_page = store::list_scan_history(&database, None, 2).unwrap();
+    assert_eq!(
+        first_page.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [third, second]
+    );
+    assert_eq!(first_page[1].summary, new_report.summary);
+    let created_at = &first_page[1].created_at;
+    assert_eq!(created_at.len(), 30);
+    assert!(created_at.ends_with('Z'));
+
+    let later = store::append_scan_report(&database, &new_report).unwrap();
+    assert!(later > third);
+    let older = store::list_scan_history(&database, Some(second), 2).unwrap();
+    assert_eq!(older.len(), 1);
+    assert!(older[0].id < second);
+    assert_eq!(older[0].summary, old_report.summary);
+    assert_eq!(
+        store::load_scan_report(&database, older[0].id).unwrap(),
+        old_report
+    );
+    assert_eq!(
+        store::load_scan_report(&database, second).unwrap(),
+        new_report
+    );
+    assert!(
+        store::list_scan_history(&database, Some(older[0].id), 2)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store::load_scan_report(&database, later + 1)
+            .unwrap_err()
+            .code,
+        "database_report_not_found"
+    );
+}
+
+#[test]
+fn history_missing_database_does_not_create_one_and_checks_pagination() {
+    let scratch = Scratch::new();
+    for database in [
+        scratch.join("missing.sqlite"),
+        scratch.join("missing/preview.sqlite"),
+    ] {
+        assert!(
+            store::list_scan_history(&database, None, 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store::load_scan_report(&database, 1).unwrap_err().code,
+            "database_report_not_found"
+        );
+        assert!(!database.exists());
+    }
+    let database = scratch.join("invalid.sqlite");
+    for (before, limit) in [(None, 0), (Some(0), 1), (None, 101)] {
+        assert_eq!(
+            store::list_scan_history(&database, before, limit)
+                .unwrap_err()
+                .code,
+            "database_history_invalid_page"
+        );
+    }
+    assert_eq!(
+        store::load_scan_report(&database, 0).unwrap_err().code,
+        "database_history_invalid_id"
+    );
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
+}
+
+#[test]
+fn history_rejects_malformed_and_oversized_sqlite_reports() {
+    let scratch = Scratch::new();
+    let database = scratch.join("history-invalid.sqlite");
+    let id = store::append_scan_report(&database, &sample_report()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let options = SqliteConnectOptions::new().filename(&database);
+    for oversized in [false, true] {
+        runtime.block_on(async {
+            let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+            sqlx::query(
+                "UPDATE preview_runs
+                 SET report_json = CASE WHEN ?2 THEN CAST(zeroblob(?3) AS TEXT) ELSE ?4 END
+                 WHERE id = ?1",
+            )
+            .bind(id)
+            .bind(oversized)
+            .bind(64_i64 * 1024 * 1024 + 1)
+            .bind("{invalid")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+            connection.close().await.unwrap();
+        });
+        assert_eq!(
+            store::list_scan_history(&database, None, 1)
+                .unwrap_err()
+                .code,
+            "database_report_invalid"
+        );
+        assert_eq!(
+            store::load_scan_report(&database, id).unwrap_err().code,
+            "database_report_invalid"
+        );
+    }
 }

@@ -33,6 +33,10 @@ target\release\projectsight.exe scan "D:\Projects\Example" --output "D:\Reports\
 
 报告父目录必须存在，目标不能已存在。`--json` 将报告写 stdout；`--output` 写指定文件。完整扫描返回 0，不完整报告返回 1，输入错误返回 2，运行或输出失败返回 3。
 
+`--max-depth` 以根目录为 0，扫描指定深度内的目录及其直属文件。发现超限且未被排除的子目录时，报告标记为不完整。
+
+Finding、错误位置和跳过说明使用项目相对路径，路径分隔符为 `/`。无效的 `.gitignore` 规则只报告位置，不附规则原文。最多保留各 1,024 条错误和跳过明细，两类明细的文本合计最多 512 KiB。报告保留总计数，并说明省略数量。Finding 路径合计超过 8 MiB 时，当前文件的行统计和 Finding 不发布，扫描标记为不完整。
+
 ## 证据
 
 交付包的 `evidence/` 包含实际命令日志、自扫描 JSON、校验摘要和版本输出。它们不代表人工审批或原生平台签收。工作区外部证据位于 `D:\demo\ProjectSight-mvp-worktrees\evidence\`。包内未包含 LICENSE，因为 PD-01 尚未裁决。

@@ -6,6 +6,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::duplicates::DuplicateGroup;
+
 pub const MVP_SCHEMA_VERSION: &str = "projectsight.scan.preview.v1";
 pub const MVP_TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -119,6 +121,8 @@ pub struct ScanReport {
     pub summary: ScanSummary,
     pub extensions: Vec<ExtensionStat>,
     pub findings: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub duplicates: Vec<DuplicateGroup>,
     pub errors: Vec<ScanError>,
     pub limitations: Vec<String>,
 }

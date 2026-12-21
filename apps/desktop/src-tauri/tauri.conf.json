@@ -9,19 +9,31 @@
     "windows": [],
     "withGlobalTauri": false,
     "security": {
-      "csp": "default-src 'none'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "capabilities": [
         {
-          "identifier": "bootstrap-no-permissions",
+          "identifier": "desktop-preview",
           "local": true,
           "windows": ["main"],
-          "permissions": []
+          "permissions": [
+            "allow-choose-preview-project",
+            "allow-start-preview-scan",
+            "allow-start-preview-duplicate-analysis",
+            "allow-cancel-preview-scan",
+            "allow-list-preview-history",
+            "allow-load-preview-report",
+            "allow-compare-preview-reports",
+            "allow-export-preview-report"
+          ]
         }
       ]
     }
   },
   "bundle": {
-    "active": false,
-    "icon": ["icons/icon.ico", "icons/icon.png"]
+    "active": true,
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "category": "DeveloperTool",
+    "shortDescription": "Local-first project analysis and code quality review",
+    "longDescription": "ProjectSight analyzes local projects offline, produces bounded scan reports, and keeps scan history on the user's machine."
   }
 }

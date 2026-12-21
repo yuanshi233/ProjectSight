@@ -2,7 +2,7 @@
 
 - **用途:** 统一命令、输出、退出码和兼容
 - **范围:** P0 及明确 P1 命令
-- **状态:** Confirmed 未来接口；0.1.0 Preview 提供 `scan` 开发预览，其余命令未实现，正式契约未冻结
+- **状态:** Confirmed 未来接口；0.1.0 Preview 提供 `scan` 与 `analyze` 开发预览，其余命令未实现，正式契约未冻结
 - **相关文档:** [API](API_CONTRACTS.md)、[错误](ERROR_HANDLING.md)
 - **同步更新:** [T05](tasks/T05-cli-workflow.md)、[门禁](QUALITY_GATES.md)
 
@@ -22,6 +22,8 @@ P1 projectsight show <run-id>
 ```
 
 P1 增 SARIF/PDF、`--full` 和显式 `--no-ai`；主分析始终默认不调用 AI。`scan`、`analyze`、`audit` 的区别以 [引擎](ANALYSIS_ENGINE.md) 为准，不能各自实现一套扫描。帮助、版本与命令示例须可测试。
+
+0.1.0 开发预览当前只在 Windows/Linux 受限文件系统上提供 `scan` 与 `analyze`；`analyze` 对有界文本候选执行 SHA-256 分桶和固定代表字节复核。它不是 T03/T05 正式签收，也不冻结下方全部选项组合。
 
 | 选项 | 行为 |
 |---|---|

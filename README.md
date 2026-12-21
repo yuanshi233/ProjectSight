@@ -38,3 +38,5 @@ The source license, copyright owner, security reporting channel and release iden
 ## Start here
 
 Read the [documentation index](docs/README.md), [implementation handoff](docs/AGENT_HANDOFF.md), [roadmap](docs/ROADMAP.md) and [documentation review](docs/DOCUMENTATION_REVIEW.md). [简体中文](README.zh-CN.md) records the same product facts.
+
+[Intentional negative CI probe](docs/__governance_probe_missing__.md)

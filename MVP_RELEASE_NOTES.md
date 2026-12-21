@@ -2,7 +2,7 @@
 
 - **用途:** 记录公开 0.1.0 预览的能力、限制与验证状态
 - **范围:** Windows 桌面与 Windows/Linux CLI/Core 开发预览、JSON 报告、重复分析、预览历史与报告对比
-- **状态:** 所有者授权的未签名公开预览；T01–T12 待正式验收，PD-01/PD-02 正式决定仍 BLOCKED
+- **状态:** 所有者授权的未签名公开预览；T01–T12 待正式验收，PD-01/PD-02 正式许可与签名决定仍 BLOCKED
 - **相关文档:** [快速开始](README.md)、[安全边界](docs/SECURITY_MODEL.md)
 - **同步更新:** [README.zh-CN.md](README.zh-CN.md)、[变更记录](docs/CHANGELOG.md)
 
@@ -28,7 +28,7 @@
 - 仅显式选择的项目根被扫描；网络路径、设备路径、ADS、非 Unicode 路径和重解析对象拒绝。
 - AI、PDF、SARIF 与正式增量分析未接入。
 - 预览退出码和报告 schema `projectsight.scan.preview.v1` 不冻结 AC-P01–AC-P05 或正式 CLI/数据契约；新增的 `duplicates` 是该预览 schema 的可选兼容扩展。SQLite schema v2 是桌面预览内部存储版本，不等同 T02 正式数据库契约。
-- 经项目所有者明确授权，`v0.1.0-preview` 以未签名 GitHub Pre-release 和公开仓库形式提供。产物没有正式签名身份、第一方许可证或版权主体结论，不是稳定发行版或正式候选。公开可见性不授予 ProjectSight 源码复用权，PD-01/PD-02 正式决定仍为 BLOCKED。
+- 经项目所有者明确授权，[`v0.1.0-preview`](https://github.com/yuanshi233/ProjectSight/releases/tag/v0.1.0-preview) 以未签名 GitHub Pre-release 和公开仓库形式提供。产物没有正式签名身份、第一方许可证或版权主体结论，不是稳定发行版或正式候选。公开可见性不授予 ProjectSight 源码复用权，PD-01/PD-02 正式决定仍为 BLOCKED。GitHub Private Vulnerability Reporting 已启用，但不承诺响应时限。
 
 ## 构建与运行
 

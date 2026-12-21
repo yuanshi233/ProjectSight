@@ -16,7 +16,7 @@ CLI and Desktop share configuration, analysis, persistence and reporting. Projec
 
 ## Availability
 
-The preview CLI and [offline desktop build](apps/desktop/README.md) share one restricted scanner. Windows uses local NTFS handles; Linux uses `openat2` on local ext4 and fails closed elsewhere. The CLI supports bounded scans and verified exact-duplicate analysis. The Windows desktop build supports native folder selection, live counters, cancellation, report details, duplicate groups, SQLite history, same-project report comparison and JSON export. An unsigned public preview is distributed through the `v0.1.0-preview` GitHub Release. Formal native-platform, performance and release acceptance remain pending.
+The preview CLI and [offline desktop build](apps/desktop/README.md) share one restricted scanner. Windows uses local NTFS handles; Linux uses `openat2` on local ext4 and fails closed elsewhere. The CLI supports bounded scans and verified exact-duplicate analysis. The Windows desktop build supports native folder selection, live counters, cancellation, report details, duplicate groups, SQLite history, same-project report comparison and JSON export. An unsigned public preview is distributed through the [`v0.1.0-preview` GitHub Release](https://github.com/yuanshi233/ProjectSight/releases/tag/v0.1.0-preview). Formal native-platform, performance and release acceptance remain pending.
 
 ## Preview quick start
 
@@ -33,7 +33,7 @@ The scanner reads through restricted directory handles, rejects symlinks/reparse
 
 Exit codes for this preview: `0` complete; `1` incomplete with a report; `2` invalid input/options; `3` runtime, analysis, budget or output failure. This is not the unresolved AC-P03 general CLI combination contract. Other platforms fail closed until their restricted-handle backends exist. The `v0.1.0-preview` release publishes an unsigned Windows NSIS installer, portable desktop executable, CLI executable and CLI ZIP. They are preview artifacts, not signed stable releases or formal candidates. See [MVP release notes](MVP_RELEASE_NOTES.md) for limits and evidence.
 
-The repository and unsigned preview are public under the project owner's explicit preview authorization. No first-party source license has been selected and public visibility does not grant reuse rights. The copyright owner, formal license, verified private security reporting channel and signing identities remain pending.
+The repository and unsigned preview are public under the project owner's explicit preview authorization. No first-party source license has been selected and public visibility does not grant reuse rights. The copyright owner, formal license and signing identities remain pending. GitHub Private Vulnerability Reporting is enabled for sensitive security reports; no response-time SLA is promised.
 
 Third-party components remain under their respective licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the `THIRD_PARTY_NOTICES.txt` release attachment for the preview dependency inventory and reproduced notices.
 

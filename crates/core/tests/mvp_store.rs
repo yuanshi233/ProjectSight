@@ -86,6 +86,32 @@ fn report_writes_new_file_and_preserves_existing_file() {
 }
 
 #[test]
+fn concurrent_report_writers_publish_one_complete_file() {
+    let scratch = Scratch::new();
+    let output = scratch.join("report.json");
+    let barrier = std::sync::Barrier::new(2);
+    let results = std::thread::scope(|threads| {
+        let publish = |mode: &str| {
+            let mut report = sample_report();
+            report.mode = mode.to_owned();
+            barrier.wait();
+            report::write_report(&output, &report)
+                .map(|()| report::to_json_pretty(&report).unwrap())
+        };
+        let first = threads.spawn(move || publish("first"));
+        let second = publish("second");
+        (first.join().unwrap(), second)
+    });
+    let (json, rejected) = match results {
+        (Ok(json), Err(rejected)) | (Err(rejected), Ok(json)) => (json, rejected),
+        unexpected => panic!("expected exactly one writer to succeed: {unexpected:?}"),
+    };
+    assert_eq!(rejected.code, "report_exists");
+    assert_eq!(fs::read_to_string(&output).unwrap(), json);
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+}
+
+#[test]
 fn report_rejects_missing_or_non_directory_parent() {
     let scratch = Scratch::new();
     let missing = scratch.join("missing/report.json");

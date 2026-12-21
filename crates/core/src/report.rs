@@ -34,24 +34,20 @@ pub fn write_report(path: impl AsRef<Path>, report: &ScanReport) -> Result<(), S
         let _ = fs::remove_file(&temporary_path);
         return Err(error);
     }
-    match fs::hard_link(&temporary_path, path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let _ = fs::remove_file(&temporary_path);
-            return Err(ScanError::new(
+    let published = fs::hard_link(&temporary_path, path).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            ScanError::new(
                 "report_exists",
                 path.display().to_string(),
                 "报告路径已存在，拒绝覆盖",
-            ));
+            )
+        } else {
+            io_error("report_publish_failed", path, error)
         }
-        Err(error) => {
-            let _ = fs::remove_file(&temporary_path);
-            return Err(io_error("report_publish_failed", path, error));
-        }
-    }
-    fs::remove_file(&temporary_path)
-        .map_err(|error| io_error("report_temp_cleanup_failed", &temporary_path, error))?;
-    Ok(())
+    });
+    // Publishing is final even if the temporary name cannot be removed.
+    let _ = fs::remove_file(&temporary_path);
+    published
 }
 
 fn existing_parent(path: &Path) -> Result<PathBuf, ScanError> {

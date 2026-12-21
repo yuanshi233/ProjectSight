@@ -10,9 +10,14 @@ use sqlx::{Connection, SqliteConnection};
 use crate::mvp::{MVP_SCHEMA_VERSION, ScanError, ScanReport, ScanSummary};
 use crate::report::to_json_pretty;
 
+#[cfg(windows)]
+mod desktop;
+
 const PREVIEW_SCHEMA_VERSION: i64 = 1;
 const MAX_HISTORY_PAGE: u32 = 100;
 const MAX_REPORT_BYTES: i64 = 64 * 1024 * 1024;
+#[cfg(windows)]
+const DESKTOP_DATABASE_NAME: &str = "scan-preview.sqlite3";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ScanHistoryEntry {
@@ -43,16 +48,15 @@ pub fn prepare_desktop_data_dir(data_dir: &Path) -> Result<(), ScanError> {
 }
 
 /// Checks the desktop database and SQLite sidecars that currently exist.
-/// The parent must exist. SQLite later opens by name, so this preflight does
-/// not prevent a concurrent replacement after validation.
+/// This is an advisory preflight; desktop operations re-open through
+/// handle-bound staging instead of relying on the earlier check.
 #[cfg(windows)]
 pub fn validate_desktop_database(database: &Path) -> Result<(), ScanError> {
     use crate::mvp_windows::Directory;
     use std::ffi::OsStr;
 
-    const DATABASE: &str = "scan-preview.sqlite3";
     let (parent, name) = desktop_path_parts(database)?;
-    if name != OsStr::new(DATABASE) {
+    if name != OsStr::new(DESKTOP_DATABASE_NAME) {
         return Err(database_error(
             "database_path_invalid",
             database,
@@ -61,7 +65,7 @@ pub fn validate_desktop_database(database: &Path) -> Result<(), ScanError> {
     }
     let directory = Directory::open_root(parent, None)?;
     for suffix in ["", "-journal", "-wal", "-shm"] {
-        let name = format!("{DATABASE}{suffix}");
+        let name = format!("{DESKTOP_DATABASE_NAME}{suffix}");
         let path = parent.join(&name);
         let file = match directory.open_file(OsStr::new(&name), &path) {
             Ok(file) => file,
@@ -120,6 +124,23 @@ pub fn save_scan_report(db_path: impl AsRef<Path>, report: &ScanReport) -> Resul
     append_scan_report(db_path, report).map(|_| ())
 }
 
+/// Appends a report through the restricted NTFS backend used by the desktop app.
+#[cfg(windows)]
+pub fn append_desktop_scan_report(
+    db_path: impl AsRef<Path>,
+    report: &ScanReport,
+) -> Result<i64, ScanError> {
+    desktop::append(db_path.as_ref(), report)
+}
+
+#[cfg(not(windows))]
+pub fn append_desktop_scan_report(
+    db_path: impl AsRef<Path>,
+    _report: &ScanReport,
+) -> Result<i64, ScanError> {
+    Err(unsupported_desktop_database(db_path.as_ref()))
+}
+
 /// Appends a Preview report and returns its committed record ID.
 pub fn append_scan_report(
     db_path: impl AsRef<Path>,
@@ -130,6 +151,18 @@ pub fn append_scan_report(
     validate_database_path(&database, path)?;
     let json = to_json_pretty(report)?;
     let runtime = database_runtime(path)?;
+    let timestamp = finish_append_payload(path, &json)?;
+    runtime.block_on(save(&database, path, report, &json, timestamp))
+}
+
+#[cfg(windows)]
+fn prepare_append(path: &Path, report: &ScanReport) -> Result<(String, i64), ScanError> {
+    let json = to_json_pretty(report)?;
+    let timestamp = finish_append_payload(path, &json)?;
+    Ok((json, timestamp))
+}
+
+fn finish_append_payload(path: &Path, json: &str) -> Result<i64, ScanError> {
     if json.len() > MAX_REPORT_BYTES as usize {
         return Err(database_error(
             "database_report_too_large",
@@ -154,7 +187,7 @@ pub fn append_scan_report(
             "报告时间戳超出 SQLite 整数范围",
         )
     })?;
-    runtime.block_on(save(&database, path, report, &json, timestamp))
+    Ok(timestamp)
 }
 
 /// Lists up to 100 records in descending ID order, exclusively below `before`.
@@ -165,96 +198,38 @@ pub fn list_scan_history(
     limit: u32,
 ) -> Result<Vec<ScanHistoryEntry>, ScanError> {
     let path = db_path.as_ref();
-    if !(1..=MAX_HISTORY_PAGE).contains(&limit) || before.is_some_and(|id| id <= 0) {
-        return Err(database_error(
-            "database_history_invalid_page",
-            path,
-            "历史记录页大小必须为 1 至 100，游标必须为正数",
-        ));
-    }
-    let newest_id = before.map_or(i64::MAX, |id| id - 1);
+    validate_history_page(path, before, limit)?;
     let page = read_history(path, async |connection| {
-        let rows = sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
-            "WITH page AS (
-                SELECT id, created_at_unix_ns,
-                    CASE WHEN typeof(report_json) = 'text' AND octet_length(report_json) <= ?3
-                         THEN report_json END AS data
-                FROM main.preview_runs WHERE id <= ?1 ORDER BY id DESC LIMIT ?2
-             ), summaries AS (
-                SELECT id, created_at_unix_ns,
-                    CASE WHEN json_valid(data) THEN
-                        CASE WHEN json_extract(data, '$.schema_version') = ?4
-                                   AND json_type(data, '$.summary') = 'object'
-                             THEN json_extract(data, '$.summary') END
-                    END AS summary
-                FROM page
-             )
-             SELECT id,
-                CASE WHEN typeof(created_at_unix_ns) = 'integer' AND created_at_unix_ns >= 0
-                     THEN strftime('%Y-%m-%dT%H:%M:%S', created_at_unix_ns / 1000000000, 'unixepoch')
-                          || printf('.%09dZ', created_at_unix_ns % 1000000000) END,
-                CASE WHEN octet_length(summary) <= 4096 THEN summary END
-             FROM summaries ORDER BY id DESC",
-        )
-        .bind(newest_id)
-        .bind(limit)
-        .bind(MAX_REPORT_BYTES)
-        .bind(MVP_SCHEMA_VERSION)
-        .fetch_all(connection)
-        .await
-        .map_err(|error| sql_error("database_history_read_failed", path, error))?;
-        rows.into_iter()
-            .map(|(id, created_at, summary)| {
-                let (Some(created_at), Some(summary)) = (created_at, summary) else {
-                    return Err(invalid_report(path));
-                };
-                if id <= 0 {
-                    return Err(invalid_report(path));
-                }
-                let summary = serde_json::from_str(&summary).map_err(|_| invalid_report(path))?;
-                Ok(ScanHistoryEntry {
-                    id,
-                    created_at,
-                    summary,
-                })
-            })
-            .collect()
+        query_history_page(connection, path, before, limit).await
     })?;
     Ok(page.unwrap_or_default())
+}
+
+/// Lists history through the restricted NTFS backend used by the desktop app.
+#[cfg(windows)]
+pub fn list_desktop_scan_history(
+    db_path: impl AsRef<Path>,
+    before: Option<i64>,
+    limit: u32,
+) -> Result<Vec<ScanHistoryEntry>, ScanError> {
+    desktop::list(db_path.as_ref(), before, limit)
+}
+
+#[cfg(not(windows))]
+pub fn list_desktop_scan_history(
+    db_path: impl AsRef<Path>,
+    _before: Option<i64>,
+    _limit: u32,
+) -> Result<Vec<ScanHistoryEntry>, ScanError> {
+    Err(unsupported_desktop_database(db_path.as_ref()))
 }
 
 /// Loads a single committed Preview report by its positive ID.
 pub fn load_scan_report(db_path: impl AsRef<Path>, id: i64) -> Result<ScanReport, ScanError> {
     let path = db_path.as_ref();
-    if id <= 0 {
-        return Err(database_error(
-            "database_history_invalid_id",
-            path,
-            "历史记录 ID 必须为正数",
-        ));
-    }
+    validate_report_id(path, id)?;
     let report = read_history(path, async |connection| {
-        let stored = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT CASE WHEN typeof(report_json) = 'text' AND octet_length(report_json) <= ?2
-                         THEN report_json END
-             FROM main.preview_runs WHERE id = ?1",
-        )
-        .bind(id)
-        .bind(MAX_REPORT_BYTES)
-        .fetch_optional(connection)
-        .await
-        .map_err(|error| sql_error("database_history_read_failed", path, error))?;
-        stored
-            .map(|json| {
-                let json = json.ok_or_else(|| invalid_report(path))?;
-                let report: ScanReport =
-                    serde_json::from_str(&json).map_err(|_| invalid_report(path))?;
-                if report.schema_version != MVP_SCHEMA_VERSION {
-                    return Err(invalid_report(path));
-                }
-                Ok(report)
-            })
-            .transpose()
+        query_report(connection, path, id).await
     })?;
     report.flatten().ok_or_else(|| {
         database_error(
@@ -263,6 +238,146 @@ pub fn load_scan_report(db_path: impl AsRef<Path>, id: i64) -> Result<ScanReport
             "找不到指定的历史扫描报告",
         )
     })
+}
+
+/// Loads a report through the restricted NTFS backend used by the desktop app.
+#[cfg(windows)]
+pub fn load_desktop_scan_report(
+    db_path: impl AsRef<Path>,
+    id: i64,
+) -> Result<ScanReport, ScanError> {
+    desktop::load(db_path.as_ref(), id)
+}
+
+#[cfg(not(windows))]
+pub fn load_desktop_scan_report(
+    db_path: impl AsRef<Path>,
+    _id: i64,
+) -> Result<ScanReport, ScanError> {
+    Err(unsupported_desktop_database(db_path.as_ref()))
+}
+
+fn validate_history_page(path: &Path, before: Option<i64>, limit: u32) -> Result<(), ScanError> {
+    if !(1..=MAX_HISTORY_PAGE).contains(&limit) || before.is_some_and(|id| id <= 0) {
+        return Err(database_error(
+            "database_history_invalid_page",
+            path,
+            "历史记录页大小必须为 1 至 100，游标必须为正数",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_report_id(path: &Path, id: i64) -> Result<(), ScanError> {
+    if id <= 0 {
+        return Err(database_error(
+            "database_history_invalid_id",
+            path,
+            "历史记录 ID 必须为正数",
+        ));
+    }
+    Ok(())
+}
+
+async fn query_history_page(
+    connection: &mut SqliteConnection,
+    path: &Path,
+    before: Option<i64>,
+    limit: u32,
+) -> Result<Vec<ScanHistoryEntry>, ScanError> {
+    let newest_id = before.map_or(i64::MAX, |id| id - 1);
+    let rows = sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
+        "WITH page AS (
+            SELECT id, created_at_unix_ns,
+                CASE WHEN typeof(report_json) = 'text' AND octet_length(report_json) <= ?3
+                     THEN report_json END AS data
+            FROM main.preview_runs WHERE id <= ?1 ORDER BY id DESC LIMIT ?2
+         ), summaries AS (
+            SELECT id, created_at_unix_ns,
+                CASE WHEN json_valid(data) THEN
+                    CASE WHEN json_extract(data, '$.schema_version') = ?4
+                               AND json_type(data, '$.summary') = 'object'
+                         THEN json_extract(data, '$.summary') END
+                END AS summary
+            FROM page
+         )
+         SELECT id,
+            CASE WHEN typeof(created_at_unix_ns) = 'integer' AND created_at_unix_ns >= 0
+                 THEN strftime('%Y-%m-%dT%H:%M:%S', created_at_unix_ns / 1000000000, 'unixepoch')
+                      || printf('.%09dZ', created_at_unix_ns % 1000000000) END,
+            CASE WHEN octet_length(summary) <= 4096 THEN summary END
+         FROM summaries ORDER BY id DESC",
+    )
+    .bind(newest_id)
+    .bind(limit)
+    .bind(MAX_REPORT_BYTES)
+    .bind(MVP_SCHEMA_VERSION)
+    .fetch_all(connection)
+    .await
+    .map_err(|error| sql_error("database_history_read_failed", path, error))?;
+    rows.into_iter()
+        .map(|(id, created_at, summary)| {
+            let (Some(created_at), Some(summary)) = (created_at, summary) else {
+                return Err(invalid_report(path));
+            };
+            if id <= 0 {
+                return Err(invalid_report(path));
+            }
+            let summary = serde_json::from_str(&summary).map_err(|_| invalid_report(path))?;
+            Ok(ScanHistoryEntry {
+                id,
+                created_at,
+                summary,
+            })
+        })
+        .collect()
+}
+
+async fn query_report(
+    connection: &mut SqliteConnection,
+    path: &Path,
+    id: i64,
+) -> Result<Option<ScanReport>, ScanError> {
+    let stored = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT CASE WHEN typeof(report_json) = 'text' AND octet_length(report_json) <= ?2
+                     THEN report_json END
+         FROM main.preview_runs WHERE id = ?1",
+    )
+    .bind(id)
+    .bind(MAX_REPORT_BYTES)
+    .fetch_optional(connection)
+    .await
+    .map_err(|error| sql_error("database_history_read_failed", path, error))?;
+    stored
+        .map(|json| {
+            let json = json.ok_or_else(|| invalid_report(path))?;
+            let report: ScanReport =
+                serde_json::from_str(&json).map_err(|_| invalid_report(path))?;
+            if report.schema_version != MVP_SCHEMA_VERSION {
+                return Err(invalid_report(path));
+            }
+            Ok(report)
+        })
+        .transpose()
+}
+
+async fn read_committed<T>(
+    connection: &mut SqliteConnection,
+    path: &Path,
+    read: impl for<'a> AsyncFnOnce(&'a mut SqliteConnection) -> Result<T, ScanError>,
+) -> Result<T, ScanError> {
+    let mut transaction = connection
+        .begin()
+        .await
+        .map_err(|error| sql_error("database_transaction_failed", path, error))?;
+    let version = read_schema_version(&mut transaction, path).await?;
+    require_preview_schema(version, path)?;
+    let value = read(&mut transaction).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| sql_error("database_history_read_failed", path, error))?;
+    Ok(value)
 }
 
 fn read_history<T>(
@@ -285,21 +400,7 @@ fn read_history<T>(
         let mut connection = SqliteConnection::connect_with(&options)
             .await
             .map_err(|error| sql_error("database_open_failed", path, error))?;
-        let result = async {
-            let mut transaction = connection
-                .begin()
-                .await
-                .map_err(|error| sql_error("database_transaction_failed", path, error))?;
-            let version = read_schema_version(&mut transaction, path).await?;
-            require_preview_schema(version, path)?;
-            let value = read(&mut transaction).await?;
-            transaction
-                .commit()
-                .await
-                .map_err(|error| sql_error("database_history_read_failed", path, error))?;
-            Ok(Some(value))
-        }
-        .await;
+        let result = read_committed(&mut connection, path, read).await.map(Some);
         let _ = connection.close().await;
         result
     })

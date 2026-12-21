@@ -45,6 +45,21 @@ impl PreviewError {
             "database_newer_schema" => "请保留数据库并用支持此数据库版本的 ProjectSight 打开。",
             "database_schema_invalid" => "此版本无法读取该扫描历史数据库。",
             "database_report_invalid" => "历史报告损坏、版本不受支持或超出读取大小上限。",
+            "database_recovery_required" => {
+                "历史数据库存在未清理的事务辅助文件。原文件已保留，未继续写入。"
+            }
+            "database_wal_unsupported" => {
+                "当前预览不支持 WAL 模式的扫描历史数据库。原文件已保留，未继续写入。"
+            }
+            "database_source_changed"
+            | "database_target_changed"
+            | "database_identity_changed"
+            | "database_stage_changed" => "扫描历史数据库在操作期间发生变化。已停止并保留原数据。",
+            "database_integrity_failed" => "扫描历史数据库完整性检查未通过，未保存本次变化。",
+            "database_busy" => "另一个 ProjectSight 进程正在访问扫描历史，请稍后重试。",
+            "database_too_large" => {
+                "扫描历史数据库超过 1 GiB 快照上限。原文件已保留，请归档或迁移历史后重试。"
+            }
             _ => "无法访问扫描历史。请检查应用数据目录的权限、磁盘空间或数据库状态。",
         };
         Self::new(error.code, message)
@@ -345,7 +360,7 @@ fn run_scan(
     let saved = scan::validate_selected_preview_project(project, &work.state.data_dir)
         .map_err(PreviewError::scan)
         .and_then(|()| {
-            store::append_scan_report(work.state.checked_database()?, &report)
+            store::append_desktop_scan_report(work.state.checked_database()?, &report)
                 .map_err(PreviewError::storage)
         });
     work.state.session().report = Some(Arc::new(report.clone()));
@@ -371,7 +386,7 @@ pub(crate) async fn list_preview_history(
     let work = state.begin(window.app_handle(), Activity::Background)?;
     background(move || {
         let database = work.state.checked_database()?;
-        let mut history = store::list_scan_history(database, before, PAGE_SIZE + 1)
+        let mut history = store::list_desktop_scan_history(database, before, PAGE_SIZE + 1)
             .map_err(PreviewError::storage)?;
         let next_before = if history.len() > PAGE_SIZE as usize {
             history.pop();
@@ -404,7 +419,8 @@ pub(crate) async fn load_preview_report(
     let id = record_id(&id)?;
     let work = state.begin(window.app_handle(), Activity::Background)?;
     background(move || {
-        store::load_scan_report(work.state.checked_database()?, id).map_err(PreviewError::storage)
+        store::load_desktop_scan_report(work.state.checked_database()?, id)
+            .map_err(PreviewError::storage)
     })
     .await
 }
@@ -439,7 +455,7 @@ pub(crate) async fn export_preview_report(
     background(move || {
         let report = match id {
             Some(id) => Arc::new(
-                store::load_scan_report(work.state.checked_database()?, id)
+                store::load_desktop_scan_report(work.state.checked_database()?, id)
                     .map_err(PreviewError::storage)?,
             ),
             None => current

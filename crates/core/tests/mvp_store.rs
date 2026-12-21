@@ -112,8 +112,177 @@ fn desktop_database_preflight_refuses_junction_directories() {
     ] {
         assert_eq!(result.unwrap_err().code, "reparse_point");
     }
+    assert_eq!(
+        store::append_desktop_scan_report(linked.join("scan-preview.sqlite3"), &sample_report())
+            .unwrap_err()
+            .code,
+        "reparse_point"
+    );
     assert_eq!(fs::read_dir(ordinary).unwrap().count(), 0);
     fs::remove_dir(linked).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_preview_store_round_trips_without_sidecars() {
+    let scratch = Scratch::new();
+    let directory = scratch.join("desktop");
+    store::prepare_desktop_data_dir(&directory).unwrap();
+    let database = directory.join("scan-preview.sqlite3");
+    let orphan = directory.join(format!(
+        ".projectsight-preview-stage-{}.sqlite3",
+        "0".repeat(32)
+    ));
+    fs::write(&orphan, b"unfinished staging copy").unwrap();
+    let first = store::append_desktop_scan_report(&database, &sample_report()).unwrap();
+    let second = store::append_desktop_scan_report(&database, &sample_report()).unwrap();
+    assert!(first > 0 && second > first);
+    assert!(!orphan.exists());
+
+    let history = store::list_desktop_scan_history(&database, None, 10).unwrap();
+    assert_eq!(
+        history.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [second, first]
+    );
+    let loaded = store::load_desktop_scan_report(&database, first).unwrap();
+    assert_eq!(loaded, sample_report());
+
+    let mut names: Vec<_> = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["scan-preview.sqlite3"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_preview_store_fails_closed_on_invalid_objects_and_sidecars() {
+    let scratch = Scratch::new();
+    let directory = scratch.join("desktop");
+    store::prepare_desktop_data_dir(&directory).unwrap();
+    let database = directory.join("scan-preview.sqlite3");
+    store::append_desktop_scan_report(&database, &sample_report()).unwrap();
+    let original = fs::read(&database).unwrap();
+
+    let wal = directory.join("scan-preview.sqlite3-wal");
+    fs::write(&wal, b"uncheckpointed").unwrap();
+    let error = store::append_desktop_scan_report(&database, &sample_report()).unwrap_err();
+    assert_eq!(error.code, "database_wal_unsupported");
+    assert_eq!(fs::read(&database).unwrap(), original);
+    assert_eq!(fs::read(&wal).unwrap(), b"uncheckpointed");
+    fs::remove_file(&wal).unwrap();
+
+    let journal = directory.join("scan-preview.sqlite3-journal");
+    fs::write(&journal, b"pending").unwrap();
+    let error = store::append_desktop_scan_report(&database, &sample_report()).unwrap_err();
+    assert_eq!(error.code, "database_recovery_required");
+    assert_eq!(fs::read(&database).unwrap(), original);
+    fs::remove_file(&journal).unwrap();
+
+    let mut wal_header = original.clone();
+    wal_header[18] = 2;
+    wal_header[19] = 2;
+    fs::write(&database, &wal_header).unwrap();
+    let error = store::append_desktop_scan_report(&database, &sample_report()).unwrap_err();
+    assert_eq!(error.code, "database_wal_unsupported");
+    assert_eq!(fs::read(&database).unwrap(), wal_header);
+
+    fs::remove_file(&database).unwrap();
+    let sentinel = scratch.join("sentinel.txt");
+    fs::write(&sentinel, b"unchanged sentinel").unwrap();
+    fs::hard_link(&sentinel, &database).unwrap();
+    let error = store::append_desktop_scan_report(&database, &sample_report()).unwrap_err();
+    assert_eq!(error.code, "database_multiple_links");
+    assert_eq!(fs::read(&sentinel).unwrap(), b"unchanged sentinel");
+    fs::remove_file(&database).unwrap();
+
+    fs::create_dir(&database).unwrap();
+    let error = store::append_desktop_scan_report(&database, &sample_report()).unwrap_err();
+    assert_eq!(error.code, "not_regular_file");
+    assert!(database.is_dir());
+    assert_eq!(fs::read(&sentinel).unwrap(), b"unchanged sentinel");
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_preview_store_serializes_concurrent_writers() {
+    let scratch = Scratch::new();
+    let directory = scratch.join("desktop");
+    store::prepare_desktop_data_dir(&directory).unwrap();
+    let database = directory.join("scan-preview.sqlite3");
+    let ids = std::thread::scope(|threads| {
+        let first = threads.spawn({
+            let database = database.clone();
+            move || store::append_desktop_scan_report(&database, &sample_report())
+        });
+        let second = threads.spawn({
+            let database = database.clone();
+            move || store::append_desktop_scan_report(&database, &sample_report())
+        });
+        [
+            first.join().unwrap().unwrap(),
+            second.join().unwrap().unwrap(),
+        ]
+    });
+    assert_ne!(ids[0], ids[1]);
+    let history = store::list_desktop_scan_history(&database, None, 10).unwrap();
+    assert_eq!(history.len(), 2);
+    let mut names: Vec<_> = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["scan-preview.sqlite3"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_preview_store_serializes_across_processes() {
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "PROJECTSIGHT_DESKTOP_WRITER_CHILD";
+    const DATABASE: &str = "PROJECTSIGHT_DESKTOP_WRITER_DATABASE";
+    if std::env::var_os(CHILD).is_some() {
+        let database = PathBuf::from(std::env::var_os(DATABASE).unwrap());
+        assert!(store::append_desktop_scan_report(&database, &sample_report()).unwrap() > 0);
+        return;
+    }
+
+    let scratch = Scratch::new();
+    let directory = scratch.join("desktop");
+    store::prepare_desktop_data_dir(&directory).unwrap();
+    let database = directory.join("scan-preview.sqlite3");
+    let exe = std::env::current_exe().unwrap();
+    let spawn = || {
+        Command::new(&exe)
+            .args([
+                "--exact",
+                "desktop_preview_store_serializes_across_processes",
+            ])
+            .env(CHILD, "1")
+            .env(DATABASE, &database)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = spawn();
+    let second = spawn();
+    let first = first.wait_with_output().unwrap();
+    let second = second.wait_with_output().unwrap();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let history = store::list_desktop_scan_history(&database, None, 10).unwrap();
+    assert_eq!(history.len(), 2);
 }
 
 #[cfg(not(windows))]

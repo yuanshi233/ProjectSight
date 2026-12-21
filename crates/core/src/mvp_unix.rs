@@ -167,7 +167,7 @@ fn openat2(
 }
 
 fn object_id_from_stat(stat: &libc::stat) -> DirectoryObjectId {
-    (stat.st_dev as u64, u128::from(stat.st_ino).to_le_bytes())
+    (stat.st_dev, u128::from(stat.st_ino).to_le_bytes())
 }
 
 fn identity_from_stat(stat: &libc::stat, path: &Path) -> Result<Identity, ScanError> {
@@ -182,7 +182,7 @@ fn identity_from_stat(stat: &libc::stat, path: &Path) -> Result<Identity, ScanEr
     let last_write_time =
         i128::from(stat.st_mtime) * 1_000_000_000 + i128::from(stat.st_mtime_nsec);
     Ok(Identity {
-        volume_serial_number: stat.st_dev as u64,
+        volume_serial_number: stat.st_dev,
         file_id: u128::from(stat.st_ino).to_le_bytes(),
         length: stat.st_size as u64,
         links: u32::try_from(stat.st_nlink).unwrap_or(u32::MAX),

@@ -1389,7 +1389,7 @@ mod tests {
     fn test_root(label: &str) -> PathBuf {
         #[cfg(target_os = "linux")]
         {
-            return crate::mvp_unix::test_temp_root(label);
+            crate::mvp_unix::test_temp_root(label)
         }
         #[cfg(windows)]
         {

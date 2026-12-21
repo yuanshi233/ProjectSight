@@ -40,6 +40,7 @@ struct Matcher {
 
 #[cfg(windows)]
 struct Scanner<'a> {
+    root: &'a Path,
     options: &'a ScanOptions,
     report: ScanReport,
     discovered: usize,
@@ -148,6 +149,7 @@ fn scan_platform(
         .identity()
         .map_err(|error| ScanError::new(error.code, root.to_string_lossy(), error.message))?;
     let mut scanner = Scanner {
+        root,
         options,
         report: empty_report(),
         discovered: 0,
@@ -196,8 +198,15 @@ fn sensitive(name: &OsStr) -> bool {
         ))
 }
 #[cfg(windows)]
-fn display_path(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+fn report_path(root: &Path, path: &Path) -> String {
+    let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
+        return "<unavailable>".to_owned();
+    };
+    if relative.is_empty() {
+        ".".to_owned()
+    } else {
+        relative.replace('\\', "/")
+    }
 }
 
 #[cfg(windows)]
@@ -206,13 +215,13 @@ impl Scanner<'_> {
         self.report.summary.errors += 1;
         self.report
             .errors
-            .push(ScanError::new(code, display_path(path), message));
+            .push(ScanError::new(code, report_path(self.root, path), message));
     }
     fn skip(&mut self, path: &Path, reason: &str) {
         self.report.summary.skipped_entries += 1;
         self.report
             .limitations
-            .push(format!("{}: {reason}", display_path(path)));
+            .push(format!("{}: {reason}", report_path(self.root, path)));
     }
     fn limit(&mut self, path: &Path, message: impl Into<String>) {
         if !self.fatal {
@@ -279,12 +288,12 @@ impl Scanner<'_> {
                 }
             };
         let mut builder = GitignoreBuilder::new(path.parent().unwrap_or(path));
-        if let Err(error) = builder.case_insensitive(false) {
-            self.error("invalid_ignore", path, error.to_string());
+        if builder.case_insensitive(false).is_err() {
+            self.error("invalid_ignore", path, "could not configure ignore matcher");
             return None;
         }
         let mut rules = 0;
-        for line in crate::mvp_text::physical_lines(text) {
+        for (index, line) in physical_lines(text).enumerate() {
             if !line.is_empty() && !line.starts_with('#') {
                 rules += 1;
                 if line.len() > MAX_IGNORE_RULE_BYTES || rules > MAX_IGNORE_RULES {
@@ -296,11 +305,11 @@ impl Scanner<'_> {
                     return None;
                 }
             }
-            if let Err(error) = builder.add_line(Some(path.to_path_buf()), line) {
+            if builder.add_line(None, line).is_err() {
                 self.error(
                     "invalid_ignore",
                     path,
-                    format!("complete matcher rejected: {error}"),
+                    format!("invalid rule on line {}; directory pruned", index + 1),
                 );
                 return None;
             }
@@ -310,11 +319,11 @@ impl Scanner<'_> {
                 directory: path.parent().unwrap_or(path).to_path_buf(),
                 matcher,
             }),
-            Err(error) => {
+            Err(_) => {
                 self.error(
                     "invalid_ignore",
                     path,
-                    format!("complete matcher rejected: {error}"),
+                    "could not compile ignore matcher; directory pruned",
                 );
                 None
             }
@@ -638,7 +647,7 @@ impl Scanner<'_> {
                     self.report.findings.push(Finding {
                         rule_id: "quality.line-length".to_owned(),
                         severity: "warning".to_owned(),
-                        path: display_path(path),
+                        path: report_path(self.root, path),
                         line: measurement.line_number as u64,
                         measured_length: measurement.measured_length,
                         message: format!(

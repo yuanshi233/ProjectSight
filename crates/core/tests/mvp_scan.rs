@@ -150,6 +150,45 @@ fn invalid_gitignore_prunes_descendants_instead_of_partially_matching() {
 }
 
 #[test]
+fn report_uses_relative_paths_and_omits_invalid_ignore_text() {
+    let fixture = Fixture::new("portable-report");
+    fixture.write("src/main.rs", "some deliberately long content");
+    fixture.write("rules/.gitignore", "example-private-pattern[z-a]\n");
+    fixture.write(".env", "excluded");
+    let report = scan(
+        &fixture.root,
+        ScanOptions {
+            max_line_length: 12,
+            ..ScanOptions::default()
+        },
+    );
+    assert!(!report.summary.complete);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|item| item.path == "src/main.rs")
+    );
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| { error.code == "invalid_ignore" && error.path == "rules/.gitignore" })
+    );
+    assert!(
+        report
+            .limitations
+            .iter()
+            .any(|entry| entry.starts_with(".env: "))
+    );
+
+    let json = projectsight_core::report::to_json_pretty(&report).unwrap();
+    let root_name = fixture.root.file_name().unwrap().to_str().unwrap();
+    assert!(!json.contains(root_name));
+    assert!(!json.contains("example-private-pattern"));
+}
+
+#[test]
 fn invalid_roots_and_resource_limits_fail_closed() {
     let fixture = Fixture::new("limits");
     fixture.write("a.txt", "abcd");

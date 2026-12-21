@@ -6,8 +6,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod mvp;
 #[path = "../src/report.rs"]
 mod report;
+#[path = "../src/store.rs"]
+mod store;
 
 use mvp::{MVP_SCHEMA_VERSION, MVP_TOOL_VERSION, ScanReport, ScanSummary};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Connection, Row, SqliteConnection};
 
 struct Scratch(PathBuf);
 
@@ -119,4 +123,99 @@ fn report_does_not_follow_a_final_symlink() {
     assert_eq!(error.code, "report_is_symlink");
     assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
     assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+}
+
+#[test]
+fn store_appends_duplicate_reports_in_a_real_sqlite_database() {
+    let scratch = Scratch::new();
+    let database = scratch.join("preview.sqlite");
+    let report = sample_report();
+    store::save_scan_report(&database, &report).unwrap();
+    store::save_scan_report(&database, &report).unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(&database);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let rows = sqlx::query(
+            "SELECT created_at_unix_ns, schema_version, tool_version, report_json
+             FROM preview_runs ORDER BY id",
+        )
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert!(row.get::<i64, _>("created_at_unix_ns") > 0);
+            assert_eq!(row.get::<String, _>("schema_version"), MVP_SCHEMA_VERSION);
+            assert_eq!(row.get::<String, _>("tool_version"), MVP_TOOL_VERSION);
+            assert_eq!(
+                row.get::<String, _>("report_json"),
+                report::to_json_pretty(&report).unwrap()
+            );
+        }
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(version, 1);
+    });
+}
+
+#[test]
+fn store_rejects_invalid_paths_without_modifying_existing_data() {
+    let scratch = Scratch::new();
+    let missing = scratch.join("missing/preview.sqlite");
+    let error = store::save_scan_report(&missing, &sample_report()).unwrap_err();
+    assert_eq!(error.code, "database_parent_missing");
+    assert!(!missing.exists());
+
+    let existing = scratch.join("existing.txt");
+    fs::write(&existing, "not sqlite").unwrap();
+    let error = store::save_scan_report(&existing, &sample_report()).unwrap_err();
+    assert!(error.code.starts_with("database_"));
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "not sqlite");
+
+    let error = store::save_scan_report(&scratch.0, &sample_report()).unwrap_err();
+    assert_eq!(error.code, "database_not_file");
+}
+
+#[test]
+fn store_rolls_back_migration_when_existing_schema_is_incompatible() {
+    let scratch = Scratch::new();
+    let database = scratch.join("occupied.sqlite");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(&database)
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::query("CREATE TABLE preview_runs (unexpected TEXT NOT NULL)")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+    });
+
+    let error = store::save_scan_report(&database, &sample_report()).unwrap_err();
+    assert!(error.code.starts_with("database_"));
+    runtime.block_on(async {
+        let options = SqliteConnectOptions::new().filename(&database);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(version, 0);
+        let columns = sqlx::query("PRAGMA table_info(preview_runs)")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(columns.len(), 1);
+        assert_eq!(columns[0].get::<String, _>("name"), "unexpected");
+    });
 }

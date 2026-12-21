@@ -24,6 +24,7 @@
 | WSL 独立 ext4 loop 挂载 | 挂载 128 MiB `mkfs.ext4` 镜像后执行 release CLI `scan`/`analyze`，并放入根外符号链接 | `PASS`；3 文件、1 重复组、15 逻辑重复字节；符号链接被 `reparse_point` 拒绝，报告无绝对路径 | `target/desktop-preview-verification/final-ext4-mount-smoke.txt` |
 | NSIS 构建 | `npm run build`；`npm run tauri -- build --bundles nsis` | `PASS`；生成未签名 `ProjectSight_0.1.0_x64-setup.exe` | `target/desktop-preview-verification/final-nsis-build-summary.txt` |
 | 已安装 GUI 工作流 | 静默安装后启动最终安装包中的程序，执行历史读取、扫描、重复分析、导出和报告对比 | `PASS`；v1 历史读取不写库，首次扫描迁移到 schema v2；导出含真实重复组；不可比时未报告已解决 | `target/desktop-preview-verification/final-gui-run/gui-flow-result.json` 与 UIA 文本日志 |
+| 历史写入失败路径 | 将应用数据历史目标替换为同卷硬链接哨兵，启动最终安装包并执行扫描与 JSON 导出 | `PASS`；界面显示历史验证警告，当前报告仍完成并可导出；硬链接哨兵字节不变，无暂存文件残留 | `target/desktop-preview-verification/final-gui-run/history-failure-result.json`；清理结果见 `history-failure-cleanup-result.json` |
 | 安装、卸载与数据恢复 | 最终 0.1.0 安装/卸载/重装，数据保留；卸载退出码 0；测试前 v1 数据库恢复 | `PASS`；恢复后 SHA-256 与测试前一致 | `target/desktop-preview-verification/final-gui-run/packaging-validation.json` |
 | NSIS 升级机制 | 用同一提交临时构建未跟踪的 0.1.1 安装器，覆盖安装到 0.1.0 后验证版本与数据 | `PASS`；显示版本 0.1.1，历史数据保留，GUI 正常启动并以退出码 0 关闭 | `target/desktop-preview-verification/final-gui-run/packaging-validation.json`；原临时包移至 `final-gui-run/ProjectSight_0.1.1_synthetic-setup.exe` |
 

@@ -3,6 +3,21 @@
 
 use sqlx::{Connection, SqliteConnection};
 
+mod mvp;
+mod mvp_quality;
+mod mvp_text;
+#[cfg(windows)]
+mod mvp_windows;
+
+pub use mvp::{
+    ExtensionStat, Finding, MVP_SCHEMA_VERSION, MVP_TOOL_VERSION, ScanError, ScanOptions,
+    ScanReport, ScanSummary,
+};
+
+pub mod report;
+pub mod scan;
+pub mod store;
+
 /// The bundled SQLite runtime version probe could not complete.
 #[derive(Debug)]
 pub struct SqliteVersionUnavailable;

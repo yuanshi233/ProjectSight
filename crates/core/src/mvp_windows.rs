@@ -248,7 +248,7 @@ fn open_native(parent: Handle, name: &mut [u16], directory: bool, path: &Path) -
         NtCreateFile(
             &mut handle,
             FILE_READ_ATTRIBUTES
-                | if directory { FILE_TRAVERSE } else { FILE_READ_DATA }
+                | if directory { FILE_TRAVERSE | FILE_READ_DATA } else { FILE_READ_DATA }
                 | SYNCHRONIZE,
             &mut attributes,
             &mut io_status,
@@ -463,6 +463,9 @@ impl File {
     }
 
     pub(crate) fn read_to_end(&self, maximum: u64, path: &Path) -> Result<Vec<u8>, ScanError> {
+        if self.identity(path)?.length > maximum {
+            return Err(error("file_too_large", path, "file exceeds its byte limit"));
+        }
         let maximum = usize::try_from(maximum).map_err(|_| error("resource_limit", path, "file limit exceeds address space"))?;
         let mut result = Vec::with_capacity(maximum.min(64 * 1024));
         let mut buffer = [0u8; 64 * 1024];
@@ -482,5 +485,37 @@ impl File {
             }
             result.extend_from_slice(&buffer[..count as usize]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn opens_and_reads_through_directory_handles() {
+        let root = std::env::temp_dir().join(format!("projectsight-mvp-windows-{}", std::process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).expect("remove stale test root");
+        }
+        fs::create_dir(&root).expect("create test root");
+        fs::write(root.join("hello.txt"), b"hello\r\nworld").expect("write fixture");
+        fs::create_dir(root.join("nested")).expect("create nested fixture");
+        let directory = Directory::open_root(&root).expect("open NTFS root");
+        let mut entries = Vec::new();
+        directory.visit_entries(|entry| {
+            entries.push(entry.name);
+            Ok(())
+        }).expect("enumerate directory");
+        assert!(entries.contains(&OsString::from("hello.txt")));
+        assert!(entries.contains(&OsString::from("nested")));
+        let file = directory.open_file(OsStr::new("hello.txt"), &root.join("hello.txt")).expect("open file");
+        let before = file.identity(&root).expect("identity before read");
+        assert_eq!(before.length, 12);
+        assert_eq!(file.read_to_end(12, &root).expect("read file"), b"hello\r\nworld");
+        assert_eq!(file.identity(&root).expect("identity after read"), before);
+        assert!(file.read_to_end(11, &root).is_err());
+        fs::remove_dir_all(root).expect("clean test root");
     }
 }

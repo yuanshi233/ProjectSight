@@ -21,6 +21,14 @@ use std::{collections::BTreeMap, ffi::OsStr, num::NonZeroUsize, path::PathBuf};
 #[cfg(windows)]
 const MAX_DISCOVERED: usize = 250_000;
 #[cfg(windows)]
+const MAX_DIAGNOSTIC_DETAILS: u64 = 1024;
+#[cfg(windows)]
+const MAX_DIAGNOSTIC_TEXT_BYTES: usize = 512 * 1024;
+#[cfg(windows)]
+const FIRST_ERROR_RESERVE_BYTES: usize = 8 * 1024;
+#[cfg(windows)]
+const MAX_FINDING_PATH_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(windows)]
 const MAX_IGNORE_BYTES: u64 = 64 * 1024;
 #[cfg(windows)]
 const MAX_IGNORE_RULES: usize = 512;
@@ -51,6 +59,9 @@ struct Scanner<'a> {
     excluded_output: Option<PathBuf>,
     file_entries: usize,
     dir_entries: usize,
+    diagnostic_text_bytes: usize,
+    retained_skips: u64,
+    finding_path_bytes: usize,
 }
 
 /// Scans a local directory through the platform's restricted handles.
@@ -162,6 +173,9 @@ fn scan_platform(
             .map(Path::to_path_buf),
         file_entries: 0,
         dir_entries: 0,
+        diagnostic_text_bytes: 0,
+        retained_skips: 0,
+        finding_path_bytes: 0,
     };
     scanner.report.summary.directories = 1;
     scanner.visit(directory, root.to_path_buf(), Vec::new(), 0);
@@ -175,7 +189,20 @@ fn scan_platform(
         })
         .collect();
     scanner.report.summary.findings = scanner.report.findings.len() as u64;
-    scanner.report.summary.complete = !scanner.fatal && scanner.report.errors.is_empty();
+    scanner.report.summary.complete = !scanner.fatal && scanner.report.summary.errors == 0;
+    let omitted_errors = scanner.report.summary.errors - scanner.report.errors.len() as u64;
+    let omitted_skips = scanner.report.summary.skipped_entries - scanner.retained_skips;
+    if scanner.fatal && omitted_errors > 0 {
+        scanner
+            .report
+            .limitations
+            .push("Scan stopped at a resource limit".to_owned());
+    }
+    if omitted_errors > 0 || omitted_skips > 0 {
+        scanner.report.limitations.push(format!(
+            "Diagnostic budget: {omitted_errors} error details and {omitted_skips} skip details omitted"
+        ));
+    }
     Ok(scanner.report)
 }
 
@@ -213,15 +240,39 @@ fn report_path(root: &Path, path: &Path) -> String {
 impl Scanner<'_> {
     fn error(&mut self, code: impl Into<String>, path: &Path, message: impl Into<String>) {
         self.report.summary.errors += 1;
-        self.report
-            .errors
-            .push(ScanError::new(code, report_path(self.root, path), message));
+        if self.report.errors.len() as u64 >= MAX_DIAGNOSTIC_DETAILS {
+            return;
+        }
+        let error = ScanError::new(code, report_path(self.root, path), message);
+        if self.reserve_diagnostic(
+            error.code.len() + error.path.len() + error.message.len(),
+            MAX_DIAGNOSTIC_TEXT_BYTES,
+        ) {
+            self.report.errors.push(error);
+        }
     }
     fn skip(&mut self, path: &Path, reason: &str) {
         self.report.summary.skipped_entries += 1;
-        self.report
-            .limitations
-            .push(format!("{}: {reason}", report_path(self.root, path)));
+        if self.retained_skips >= MAX_DIAGNOSTIC_DETAILS {
+            return;
+        }
+        let detail = format!("{}: {reason}", report_path(self.root, path));
+        let limit = if self.report.errors.is_empty() {
+            MAX_DIAGNOSTIC_TEXT_BYTES - FIRST_ERROR_RESERVE_BYTES
+        } else {
+            MAX_DIAGNOSTIC_TEXT_BYTES
+        };
+        if self.reserve_diagnostic(detail.len(), limit) {
+            self.report.limitations.push(detail);
+            self.retained_skips += 1;
+        }
+    }
+    fn reserve_diagnostic(&mut self, bytes: usize, limit: usize) -> bool {
+        if bytes > limit.saturating_sub(self.diagnostic_text_bytes) {
+            return false;
+        }
+        self.diagnostic_text_bytes += bytes;
+        true
     }
     fn limit(&mut self, path: &Path, message: impl Into<String>) {
         if !self.fatal {
@@ -638,16 +689,23 @@ impl Scanner<'_> {
             limit,
         ) {
             Ok(measurements) => {
+                let relative_path = report_path(self.root, path);
+                let path_bytes = relative_path.len().saturating_mul(measurements.len());
+                if path_bytes > MAX_FINDING_PATH_BYTES - self.finding_path_bytes {
+                    self.error("finding_limit", path, "finding path byte limit exceeded; this file's lines/findings were not published");
+                    return;
+                }
                 if measurements.len() > remaining {
                     self.error("finding_limit", path, "global finding limit exceeded; this file's lines/findings were not published");
                     return;
                 }
+                self.finding_path_bytes += path_bytes;
                 self.report.summary.physical_lines += physical_lines(&text).count() as u64;
                 for measurement in measurements {
                     self.report.findings.push(Finding {
                         rule_id: "quality.line-length".to_owned(),
                         severity: "warning".to_owned(),
-                        path: report_path(self.root, path),
+                        path: relative_path.clone(),
                         line: measurement.line_number as u64,
                         measured_length: measurement.measured_length,
                         message: format!(

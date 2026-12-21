@@ -301,6 +301,58 @@ fn max_depth_includes_the_boundary_directory_and_prunes_its_children() {
 }
 
 #[test]
+fn report_bounds_diagnostic_details_without_losing_totals() {
+    let fixture = Fixture::new("diagnostic-budget");
+    for index in 0..1026 {
+        fixture.write(&format!(".env.{index:04}"), "excluded");
+        fixture.write(&format!("nested-{index:04}/file.txt"), "pruned");
+    }
+    let report = scan(
+        &fixture.root,
+        ScanOptions {
+            max_depth: 0,
+            ..ScanOptions::default()
+        },
+    );
+    assert_eq!(report.summary.errors, 1026);
+    assert_eq!(report.summary.skipped_entries, 1026);
+    assert!(!report.summary.complete);
+    assert_eq!(report.errors.len(), 1024);
+    assert_eq!(report.limitations.len(), 1026);
+    assert!(
+        report
+            .limitations
+            .last()
+            .unwrap()
+            .contains("2 error details and 2 skip details omitted")
+    );
+}
+
+#[test]
+fn report_bounds_retained_path_bytes_for_long_nested_names() {
+    let fixture = Fixture::new("report-path-budget");
+    let long_directory = ["a".repeat(80), "b".repeat(80), "c".repeat(80)].join("/");
+    fixture.write(
+        &format!("{long_directory}/file.txt"),
+        "long line\n".repeat(40_000),
+    );
+    let report = scan(
+        &fixture.root,
+        ScanOptions {
+            max_findings: 40_000,
+            max_line_length: 3,
+            ..ScanOptions::default()
+        },
+    );
+    assert_eq!(report.summary.files, 1);
+    assert!(report.findings.is_empty());
+    assert!(!report.summary.complete);
+    assert!(report.errors.iter().any(|error| {
+        error.code == "finding_limit" && error.message.contains("path byte limit")
+    }));
+}
+
+#[test]
 fn text_limit_reports_incomplete_results() {
     let fixture = Fixture::new("partial");
     fixture.write(

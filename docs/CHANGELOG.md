@@ -19,6 +19,7 @@
 - 新增原始 SHA-256 精确重复核心、固定代表有界字节复核、`analyze` CLI 和桌面重复文件页面；不删除用户文件。
 - SQLite 预览 schema 升至 v2，迁移旧 v1 历史并保存不透明项目对象键；桌面可按项目身份比较历史报告，覆盖不兼容时明确不可比较，不误报已解决。
 - 启用 Tauri 正式打包配置和锁定 CLI：Windows 目标为当前用户 NSIS、Linux 目标为 deb，并加入跨平台 CI 打包烟雾。产物仍为未签名内部预览构建，PD-01/PD-02 未解除。
+- 在 Windows 10/NTFS 上完成最终 NSIS 内部预览的安装、GUI 工作流、卸载、重装、同提交临时 0.1.1 升级机制与数据保留验证；Windows 11/Ubuntu 24.04 原生验收与 T01–T12 正式状态未改变，详见[开发预览验证记录](evidence/PREVIEW_VERIFICATION.md)。
 
 ### 文档
 

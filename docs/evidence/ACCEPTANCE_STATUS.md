@@ -14,7 +14,7 @@
 | T04 | `BLOCKED` | 依赖 T03；基础行长 Finding/JSON 只是开发预览。 |
 | T05 | `BLOCKED` | 依赖 T04；Preview `scan`/`analyze` 不等于完整 CLI 契约或 AC-P03 裁决。 |
 | T06 | `BLOCKED` | 依赖 T05；Windows Tauri 预览已有真实工作流，但完整跨端、无障碍/DPI、恢复与独立证据未签收。 |
-| T07 | `BLOCKED` | 依赖 T05/T06、双平台原生安装/性能/安全证据、SBOM/许可/独立审查；当前 NSIS 仅未签名内部构建。 |
+| T07 | `BLOCKED` | 依赖 T05/T06、双平台原生安装/性能/安全证据、SBOM/许可/独立审查；Windows 10 已验证未签名 NSIS 内部构建的安装、升级机制与卸载，见[验证记录](PREVIEW_VERIFICATION.md)，不替代规定平台和正式验收。 |
 | T08 | `BLOCKED` | 依赖 T07；增量、AST、近似重复未实现验收。 |
 | T09 | `BLOCKED` | 依赖 T08；依赖与只读 Git 能力未验收，AC-P04 未批准。 |
 | T10 | `BLOCKED` | 依赖 T09；只有 Preview 报告差异核心/桌面入口，正式指纹、SARIF/PDF 与覆盖契约未验收。 |

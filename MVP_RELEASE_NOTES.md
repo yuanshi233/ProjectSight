@@ -50,4 +50,4 @@ Finding、错误位置和跳过说明使用项目相对路径。Windows 分隔�
 
 ## 证据
 
-交付包的 `evidence/` 包含实际命令日志、自扫描 JSON、校验摘要和版本输出。它们不代表人工审批或原生平台签收。工作区外部证据位于 `D:\demo\ProjectSight-mvp-worktrees\evidence\`。包内未包含 LICENSE，因为 PD-01 尚未裁决。
+开发验证记录见 [PREVIEW_VERIFICATION.md](docs/evidence/PREVIEW_VERIFICATION.md)。本轮实际命令日志、UIA 文本记录、导出报告与最终产物位于被忽略的 `target/desktop-preview-verification/`；最终安装包与 CLI 压缩包位于 `target/desktop-preview-verification/final-artifacts/`，同目录提供 `SHA256SUMS.txt`。这些证据只证明 Windows 10 开发验证与 WSL Ubuntu 26.04.1 开发检查，不代表非作者人工审批、Windows 11/Ubuntu 24.04 原生签收或正式发行授权。包内未包含 LICENSE，因为 PD-01 尚未裁决。

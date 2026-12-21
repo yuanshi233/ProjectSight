@@ -6,7 +6,7 @@
 - **Related:** [Contract](../../docs/tasks/T01-engineering-bootstrap.md)
 - **Update with:** [Contract](../../docs/tasks/T01-engineering-bootstrap.md)
 
-桌面开发预览在 Windows 本地 NTFS 上通过共享 Rust Core 执行只读扫描、重复分析、历史存储与报告对比。共享 Core 与 CLI 已提供 Linux ext4 `openat2` 后端；Linux 桌面预览也开放目录选择、扫描、重复分析和当前报告 JSON 导出，但受限 SQLite 历史存储与报告对比仍仅支持 Windows。Linux 原生 GUI 和 Ubuntu 24.04 环境尚未验收。正式任务的验收状态见 [质量门禁](../../docs/QUALITY_GATES.md)。
+桌面开发预览在 Windows 本地 NTFS 上通过共享 Rust Core 执行只读扫描、重复分析、历史存储与报告对比。共享 Core 与 CLI 已提供 Linux ext4 `openat2` 后端；Linux 桌面预览也开放目录选择、扫描、重复分析和当前报告 JSON 导出，但受限 SQLite 历史存储与报告对比仍仅支持 Windows。Linux 原生 GUI 和 Ubuntu 24.04 环境尚未验收。Windows 10 开发验证的实况见[验证记录](../../docs/evidence/PREVIEW_VERIFICATION.md)，正式任务的验收状态见 [质量门禁](../../docs/QUALITY_GATES.md)。
 
 ## 本地命令
 

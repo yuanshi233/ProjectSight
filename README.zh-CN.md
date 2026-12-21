@@ -2,7 +2,7 @@
 
 - **用途:** 项目入口与现实状态
 - **范围:** 产品与阅读路径
-- **状态:** 0.1.0 Preview CLI 开发中；T01 骨架未签收
+- **状态:** CLI 与 Windows 桌面开发预览；T01 未签收
 - **相关文档:** [README.md](docs/README.md)、[AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md)、[README.md](README.md)
 - **同步更新:** [README.md](README.md)、[PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md)、[ROADMAP.md](docs/ROADMAP.md)
 
@@ -16,7 +16,7 @@ CLI 和 Desktop 共用配置、分析、存储和报告。项目访问受限；�
 
 ## 可用性
 
-预览 CLI 已能扫描本地目录并生成真实 JSON 报告；离线[桌面开发构建](apps/desktop/README.md)仍是骨架，不是完整桌面工作流。没有正式发行版或性能基线。
+CLI 与离线[桌面开发构建](apps/desktop/README.md)共用 Windows NTFS 预览扫描器。桌面构建支持原生选择目录、实时计数、取消、结果详情、SQLite 历史和 JSON 导出。正式发行与性能验收仍待完成。
 
 ## 预览快速开始
 

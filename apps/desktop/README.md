@@ -1,12 +1,12 @@
-# ProjectSight 桌面工程骨架（T01）
+# ProjectSight 桌面开发预览
 
-- **Purpose:** Run the offline desktop scaffold
-- **Scope:** T01 development build
+- **Purpose:** Run the offline desktop scan workflow
+- **Scope:** Windows NTFS development preview
 - **Status:** Development smoke; not acceptance evidence
 - **Related:** [Contract](../../docs/tasks/T01-engineering-bootstrap.md)
 - **Update with:** [Contract](../../docs/tasks/T01-engineering-bootstrap.md)
 
-这是本地 WebView 启动骨架，不是产品版本。唯一窗口加载随二进制嵌入的 React 页面，没有目录选择、扫描、数据持久化或网络功能。Rust 依赖 `../../../crates/core`，但当前不调用 Core 业务接口。
+桌面开发预览在 Windows 本地 NTFS 上通过共享 Rust Core 执行只读扫描。Ubuntu 受限扫描后端仍不可用。正式任务的验收状态见 [质量门禁](../../docs/QUALITY_GATES.md)。
 
 ## 本地命令
 
@@ -33,9 +33,15 @@ cargo +1.95.0 run --locked -p projectsight-desktop
 
 Cargo 直接嵌入前一步的 `apps/desktop/dist`；修改 Web 后需重新构建，不能使用旧产物作为验证证据。不需要 Tauri CLI、开发服务器或安装包。Windows x64 需要 MSVC C++ Build Tools、Windows SDK 和 WebView2 Runtime；Ubuntu 24.04 x64 需要 C 工具链、`pkg-config`、`libwebkit2gtk-4.1-dev`（带 GTK 3、libsoup 3 开发依赖）和 `libxdo-dev`，启动需图形会话。参见 [Tauri 2 平台先决条件](https://v2.tauri.app/start/prerequisites/)。
 
-## 拒绝默认值
+## 使用桌面预览
 
-应用仅允许嵌入页导航，拒绝弹窗；不启用 Tauri 全局 API、插件、文件协议或任何自定义 IPC handler。唯一显式本地 capability 没有权限项；生产 CSP 只允许本地脚本，不允许页面连接。没有 `devUrl`，也没有安装/更新流程。此处不是 T06 IPC/CSP 运行时验收，不证明系统 WebView 进程自身没有后台流量。
+1. 在原生目录对话框选择本地 NTFS 项目，开始扫描。计数来自扫描引擎，扫描期间可请求取消。
+2. 扫描结束后查看报告。历史保存在应用本地数据目录中的 `scan-preview.sqlite3`，重启后可重新打开。若历史写入失败，可在当前会话查看和导出报告。
+3. 通过原生保存对话框选择 JSON 目标。应用拒绝覆盖已有文件。
+
+WebView 只允许嵌入页导航。唯一的本地 capability 仅为主窗口开放六个预览命令。CSP 仅开放应用资源和本地 IPC。目录与导出目标由 Rust 从原生对话框接收。项目扫描过程离线，不运行项目代码，也不安装项目依赖。
+
+SQLite 预览存储使用当前账户管理的应用数据目录。扫描和保存前核对所选目录身份及目录重叠。每次开启历史数据库前逐级核验应用目录，并拒绝数据库及其旁路文件的重解析点、多硬链接和非普通文件。SQLite 仍按路径打开数据库，因此预览未覆盖同权限进程在预检后并发替换目录或文件。
 
 ## 直接依赖来源与 SPDX
 
@@ -46,6 +52,9 @@ Cargo 直接嵌入前一步的 `apps/desktop/dist`；修改 Web 后需重新构�
 | `projectsight-core` | 工作区 | 第一方，暂无 SPDX 声明 | 同一仓库 `crates/core`；不推定开源许可 |
 | `tauri` | 2.13.1 | `Apache-2.0 OR MIT` | [crates.io](https://crates.io/crates/tauri/2.13.1)，包内 `LICENSE-APACHE-2.0`、`LICENSE-MIT` |
 | `tauri-build` | 2.8.1 | `Apache-2.0 OR MIT` | [crates.io](https://crates.io/crates/tauri-build/2.8.1)，包内 `LICENSE-APACHE-2.0`、`LICENSE-MIT` |
+| `rfd` | 0.18.0 | `MIT` | [crates.io](https://crates.io/crates/rfd/0.18.0)，包内 `LICENSE` |
+| `serde` | 1.0.230 | `MIT OR Apache-2.0` | [crates.io](https://crates.io/crates/serde/1.0.230)，包内 `LICENSE-APACHE`、`LICENSE-MIT` |
+| `@tauri-apps/api` | 2.13.0 | `Apache-2.0 OR MIT` | [npm](https://www.npmjs.com/package/@tauri-apps/api/v/2.13.0)，包内 `LICENSE-APACHE-2.0`、`LICENSE-MIT` |
 | `react` | 19.3.1 | `MIT` | [npm](https://www.npmjs.com/package/react/v/19.3.1)，包内 `LICENSE` |
 | `react-dom` | 19.3.1 | `MIT` | [npm](https://www.npmjs.com/package/react-dom/v/19.3.1)，包内 `LICENSE` |
 | `@types/react` | 19.3.4 | `MIT` | [npm](https://www.npmjs.com/package/@types/react/v/19.3.4)，包内 `LICENSE` |

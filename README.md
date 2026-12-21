@@ -2,7 +2,7 @@
 
 - **Purpose:** Project entry point and status
 - **Scope:** Product and reading paths
-- **Status:** 0.1.0 Preview CLI in development; T01 bootstrap not signed off
+- **Status:** CLI and Windows desktop development preview; T01 bootstrap not signed off
 - **Related:** [README.md](docs/README.md)、[AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md)、[README.zh-CN.md](README.zh-CN.md)
 - **Update with:** [README.zh-CN.md](README.zh-CN.md)、[PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md)、[ROADMAP.md](docs/ROADMAP.md)
 
@@ -16,7 +16,7 @@ CLI and Desktop share configuration, analysis, persistence and reporting. Projec
 
 ## Availability
 
-The preview CLI can scan a local directory and produce a real JSON report. The offline [desktop development build](apps/desktop/README.md) remains a skeleton, not a completed desktop workflow. There is no formal release or performance baseline.
+The preview CLI and [offline desktop build](apps/desktop/README.md) share the Windows NTFS preview scanner. The desktop build supports native folder selection, live counters, cancellation, report details, SQLite history and JSON export. Formal release and performance acceptance are pending.
 
 ## Preview quick start
 

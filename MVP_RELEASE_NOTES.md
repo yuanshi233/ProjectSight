@@ -1,8 +1,8 @@
 # ProjectSight 0.1.0 Preview
 
 - **用途:** 记录内部预览的实际能力和限制
-- **范围:** Windows CLI 扫描、JSON 报告和显式 SQLite 实验
-- **状态:** Development preview；不是 T01–T05 验收或公开发行
+- **范围:** Windows CLI 和桌面扫描、JSON 报告与预览历史
+- **状态:** 开发预览；T01–T12 待正式验收，公开发行待授权
 - **相关文档:** [快速开始](README.md)、[安全边界](docs/SECURITY_MODEL.md)
 - **同步更新:** [README.zh-CN.md](README.zh-CN.md)、[变更记录](docs/CHANGELOG.md)
 
@@ -18,7 +18,8 @@
 ## 限制与未验收范围
 
 - 仅 Windows x64/NTFS 开发预览。Linux/macOS 当前明确拒绝；Windows 11 26H2 和 Ubuntu 24.04 正式原生证据仍为 NOT TESTED。
-- T01 仍 BLOCKED；T02–T05 未正式验收。桌面骨架未接入扫描；无取消、完全重复、历史查询、AI、PDF/SARIF。
+- 桌面开发预览支持选择目录、实时计数、取消、查看结果、读取 SQLite 历史和导出 JSON。完全重复、历史对比、AI 与 PDF/SARIF 尚未接入。
+- T01 仍 BLOCKED，T02–T12 均未正式验收。
 - 可写目录不是原子快照；身份和变更时间检查不能证明所有并发修改场景。原始 ETW/strace 根外观察未在本轮实施。
 - 仅显式选择的项目根被扫描；网络路径、设备路径、ADS、非 Unicode 路径和重解析对象拒绝。
 - 预览退出码和 schema `projectsight.scan.preview.v1` 不冻结 AC-P01–AC-P05 或正式 CLI/数据契约。

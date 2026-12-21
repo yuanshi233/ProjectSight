@@ -50,9 +50,45 @@ fn cli() -> Command {
                 .help("Write the JSON report to FILE instead of stdout")
                 .value_parser(value_parser!(PathBuf)),
         );
+    let mut analyze_command = Command::new("analyze")
+        .about("Scan a local directory and verify exact duplicate text files")
+        .arg(
+            Arg::new("path")
+                .value_name("PATH")
+                .required(true)
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("json")
+                .long("json")
+                .help("Write the JSON analysis to stdout")
+                .conflicts_with("format")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("format")
+                .long("format")
+                .value_name("FORMAT")
+                .help("Select text or json output")
+                .value_parser(["text", "json"]),
+        )
+        .arg(
+            Arg::new("output")
+                .long("output")
+                .value_name("FILE")
+                .help("Write the JSON analysis to FILE instead of stdout")
+                .value_parser(value_parser!(PathBuf)),
+        );
     for (name, help) in limits {
         let parser: fn(&str) -> Result<usize, std::num::ParseIntError> = str::parse;
         scan_command = scan_command.arg(
+            Arg::new(name)
+                .long(name)
+                .value_name("N")
+                .help(help)
+                .value_parser(parser),
+        );
+        analyze_command = analyze_command.arg(
             Arg::new(name)
                 .long(name)
                 .value_name("N")
@@ -66,6 +102,7 @@ fn cli() -> Command {
         .version(VERSION)
         .arg_required_else_help(true)
         .subcommand(scan_command)
+        .subcommand(analyze_command)
 }
 
 fn option(matches: &ArgMatches, name: &str, default: usize) -> usize {
@@ -100,9 +137,9 @@ fn absolute(path: &Path) -> Result<PathBuf, std::io::Error> {
     Ok(normalized)
 }
 
-fn print_summary(report: &ScanReport) {
+fn print_summary(report: &ScanReport, operation: &str) {
     let summary = &report.summary;
-    println!("ProjectSight {} scan", report.tool_version);
+    println!("ProjectSight {} {operation}", report.tool_version);
     println!(
         "Status: {}",
         if summary.complete {
@@ -135,26 +172,22 @@ fn print_summary(report: &ScanReport) {
     }
 }
 
-fn run_scan(matches: &ArgMatches) -> ExitCode {
-    let (root, output) = match (
-        absolute(
-            matches
-                .get_one::<PathBuf>("path")
-                .expect("required by Clap"),
-        ),
+fn command_paths(matches: &ArgMatches) -> Result<(PathBuf, Option<PathBuf>), std::io::Error> {
+    let root = absolute(
         matches
-            .get_one::<PathBuf>("output")
-            .map(|path| absolute(path))
-            .transpose(),
-    ) {
-        (Ok(root), Ok(output)) => (root, output),
-        (Err(error), _) | (_, Err(error)) => {
-            eprintln!("error: cannot make a command path absolute: {error}");
-            return ExitCode::from(2);
-        }
-    };
+            .get_one::<PathBuf>("path")
+            .expect("required by Clap"),
+    )?;
+    let output = matches
+        .get_one::<PathBuf>("output")
+        .map(|path| absolute(path))
+        .transpose()?;
+    Ok((root, output))
+}
+
+fn scan_options(matches: &ArgMatches) -> ScanOptions {
     let defaults = ScanOptions::default();
-    let options = ScanOptions {
+    ScanOptions {
         max_files: option(matches, "max-files", defaults.max_files),
         max_bytes: option(
             matches,
@@ -174,7 +207,18 @@ fn run_scan(matches: &ArgMatches) -> ExitCode {
         max_findings: option(matches, "max-findings", defaults.max_findings),
         max_line_length: option(matches, "max-line-length", defaults.max_line_length),
         max_depth: option(matches, "max-depth", defaults.max_depth),
+    }
+}
+
+fn run_scan(matches: &ArgMatches) -> ExitCode {
+    let (root, output) = match command_paths(matches) {
+        Ok(paths) => paths,
+        Err(error) => {
+            eprintln!("error: cannot make a command path absolute: {error}");
+            return ExitCode::from(2);
+        }
     };
+    let options = scan_options(matches);
 
     let report = match scan::scan_directory_with_output(&root, &options, output.as_deref()) {
         Ok(report) => report,
@@ -205,7 +249,7 @@ fn run_scan(matches: &ArgMatches) -> ExitCode {
             }
         }
     } else {
-        print_summary(&report);
+        print_summary(&report, "scan");
     }
 
     if report.has_errors() {
@@ -213,6 +257,73 @@ fn run_scan(matches: &ArgMatches) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn print_duplicate_summary(analysis: &projectsight_core::scan::DuplicateAnalysisReport) {
+    print_summary(&analysis.report, "analyze");
+    println!("Duplicate groups: {}", analysis.report.duplicates.len());
+    println!(
+        "Logical duplicate bytes: {}",
+        analysis.logical_duplicate_bytes
+    );
+    for group in &analysis.report.duplicates {
+        println!(
+            "Duplicate group: {} bytes, {} members, SHA-256 {}",
+            group.size,
+            group.members.len(),
+            group.sha256_hex()
+        );
+        for member in &group.members {
+            println!("  {member}");
+        }
+    }
+}
+
+fn run_analyze(matches: &ArgMatches) -> ExitCode {
+    let (root, output) = match command_paths(matches) {
+        Ok(paths) => paths,
+        Err(error) => {
+            eprintln!("error: cannot make a command path absolute: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let options = scan_options(matches);
+    let analysis =
+        match scan::analyze_exact_duplicates_with_output(&root, &options, output.as_deref()) {
+            Ok(analysis) => analysis,
+            Err(error) if error.is_input_error() || error.code == "invalid_path" => {
+                eprintln!("error: {error}");
+                return ExitCode::from(2);
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                return ExitCode::from(3);
+            }
+        };
+    let json = matches.get_flag("json")
+        || matches
+            .get_one::<String>("format")
+            .is_some_and(|format| format == "json");
+    if let Some(path) = output {
+        if let Err(error) = report::write_json_new(&path, &analysis) {
+            eprintln!("error: {error}");
+            return ExitCode::from(3);
+        }
+        if !json {
+            eprintln!("Analysis written to {}", path.display());
+        }
+    } else if json {
+        match report::to_json_pretty_value(&analysis) {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                eprintln!("error: {error}");
+                return ExitCode::from(3);
+            }
+        }
+    } else {
+        print_duplicate_summary(&analysis);
+    }
+    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {
@@ -237,6 +348,7 @@ fn main() -> ExitCode {
         Err(error) => error.exit(),
         Ok(matches) => match matches.subcommand() {
             Some(("scan", matches)) => run_scan(matches),
+            Some(("analyze", matches)) => run_analyze(matches),
             _ => unreachable!("Clap rejects unsupported command lines"),
         },
     }

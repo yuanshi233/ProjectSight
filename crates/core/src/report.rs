@@ -9,11 +9,15 @@ use crate::mvp::{ScanError, ScanReport};
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub fn to_json_pretty(report: &ScanReport) -> Result<String, ScanError> {
-    let mut json = serde_json::to_string_pretty(report).map_err(|error| {
+    to_json_pretty_value(report)
+}
+
+pub fn to_json_pretty_value<T: serde::Serialize>(value: &T) -> Result<String, ScanError> {
+    let mut json = serde_json::to_string_pretty(value).map_err(|error| {
         ScanError::new(
             "report_serialize_failed",
             "<memory>",
-            format!("无法序列化扫描报告: {error}"),
+            format!("无法序列化报告: {error}"),
         )
     })?;
     json.push('\n');
@@ -21,8 +25,15 @@ pub fn to_json_pretty(report: &ScanReport) -> Result<String, ScanError> {
 }
 
 pub fn write_report(path: impl AsRef<Path>, report: &ScanReport) -> Result<(), ScanError> {
+    write_json_new(path, report)
+}
+
+pub fn write_json_new(
+    path: impl AsRef<Path>,
+    value: &impl serde::Serialize,
+) -> Result<(), ScanError> {
     let path = path.as_ref();
-    let json = to_json_pretty(report)?;
+    let json = to_json_pretty_value(value)?;
     let parent = existing_parent(path)?;
     reject_existing_or_linked_target(path)?;
 

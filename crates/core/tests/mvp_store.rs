@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use projectsight_core::{
@@ -8,17 +9,20 @@ use projectsight_core::{
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
 
+static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
+
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
+        let sequence = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "projectsight-mvp-report-{}-{nonce}",
-            std::process::id()
+            "projectsight-mvp-report-{}-{nonce}-{sequence}",
+            std::process::id(),
         ));
         fs::create_dir(&path).unwrap();
         Self(path)
@@ -153,6 +157,103 @@ fn desktop_preview_store_round_trips_without_sidecars() {
         .collect();
     names.sort();
     assert_eq!(names, ["scan-preview.sqlite3"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_preview_store_persists_opaque_project_identity() {
+    let scratch = Scratch::new();
+    let directory = scratch.join("desktop");
+    store::prepare_desktop_data_dir(&directory).unwrap();
+    let database = directory.join("scan-preview.sqlite3");
+    let project_key = "a".repeat(64);
+    let id = store::append_desktop_scan_report_for_project(
+        &database,
+        &sample_report(),
+        Some(&project_key),
+    )
+    .unwrap();
+    let history = store::list_desktop_scan_history(&database, None, 10).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        history[0].project_key.as_deref(),
+        Some(project_key.as_str())
+    );
+    let (loaded, loaded_key) = store::load_desktop_scan_report_with_project(&database, id).unwrap();
+    assert_eq!(loaded, sample_report());
+    assert_eq!(loaded_key.as_deref(), Some(project_key.as_str()));
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_preview_reads_v1_history_before_migration() {
+    let scratch = Scratch::new();
+    let directory = scratch.join("desktop");
+    store::prepare_desktop_data_dir(&directory).unwrap();
+    let database = directory.join("scan-preview.sqlite3");
+    let report = sample_report();
+    let json = report::to_json_pretty(&report).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let options = SqliteConnectOptions::new()
+        .filename(&database)
+        .create_if_missing(true);
+    runtime.block_on(async {
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE preview_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at_unix_ns INTEGER NOT NULL,
+                schema_version TEXT NOT NULL,
+                tool_version TEXT NOT NULL,
+                report_json TEXT NOT NULL
+            );
+            PRAGMA user_version = 1;",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO preview_runs
+                (created_at_unix_ns, schema_version, tool_version, report_json)
+             VALUES (1, ?1, ?2, ?3)",
+        )
+        .bind(MVP_SCHEMA_VERSION)
+        .bind(MVP_TOOL_VERSION)
+        .bind(&json)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        connection.close().await.unwrap();
+    });
+
+    let history = store::list_desktop_scan_history(&database, None, 10).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].project_key, None);
+    assert_eq!(
+        store::load_desktop_scan_report(&database, 1).unwrap(),
+        report
+    );
+    runtime.block_on(async {
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(version, 1);
+        connection.close().await.unwrap();
+    });
+    store::append_desktop_scan_report(&database, &report).unwrap();
+    runtime.block_on(async {
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(version, 2);
+        connection.close().await.unwrap();
+    });
 }
 
 #[cfg(windows)]
@@ -320,6 +421,7 @@ fn sample_report() -> ScanReport {
         },
         extensions: vec![],
         findings: vec![],
+        duplicates: vec![],
         errors: vec![],
         limitations: vec!["preview".to_owned()],
     }
@@ -446,7 +548,7 @@ fn store_appends_duplicate_reports_in_a_real_sqlite_database() {
             .fetch_one(&mut connection)
             .await
             .unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, 2);
     });
 }
 
@@ -599,6 +701,73 @@ fn store_preserves_existing_preview_v1_rows_when_appending() {
 }
 
 #[test]
+fn store_reads_v1_history_before_write_migration() {
+    let scratch = Scratch::new();
+    let database = scratch.join("legacy-read.sqlite");
+    let report = sample_report();
+    let json = report::to_json_pretty(&report).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let options = SqliteConnectOptions::new()
+        .filename(&database)
+        .create_if_missing(true);
+    runtime.block_on(async {
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE preview_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at_unix_ns INTEGER NOT NULL,
+                schema_version TEXT NOT NULL,
+                tool_version TEXT NOT NULL,
+                report_json TEXT NOT NULL
+            );
+            PRAGMA user_version = 1;",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO preview_runs
+                (created_at_unix_ns, schema_version, tool_version, report_json)
+             VALUES (1, ?1, ?2, ?3)",
+        )
+        .bind(MVP_SCHEMA_VERSION)
+        .bind(MVP_TOOL_VERSION)
+        .bind(&json)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        connection.close().await.unwrap();
+    });
+
+    let history = store::list_scan_history(&database, None, 10).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].project_key, None);
+    assert_eq!(store::load_scan_report(&database, 1).unwrap(), report);
+    runtime.block_on(async {
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(version, 1);
+        connection.close().await.unwrap();
+    });
+
+    store::save_scan_report(&database, &report).unwrap();
+    runtime.block_on(async {
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(version, 2);
+        connection.close().await.unwrap();
+    });
+}
+
+#[test]
 fn store_rejects_invalid_paths_without_modifying_existing_data() {
     let scratch = Scratch::new();
     for invalid in [Path::new(""), Path::new(".")] {
@@ -717,7 +886,7 @@ fn store_preserves_a_newer_schema_and_its_history() {
     let options = SqliteConnectOptions::new().filename(&database);
     runtime.block_on(async {
         let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
-        sqlx::query("PRAGMA user_version = 2")
+        sqlx::query("PRAGMA user_version = 3")
             .execute(&mut connection)
             .await
             .unwrap();

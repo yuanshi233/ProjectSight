@@ -1,30 +1,39 @@
 //! Bounded, read-only preview scan. This is not a T01/T03 acceptance claim.
 
+use crate::duplicates::{ExactDuplicateAnalysis, Sha256Hasher, encode_sha256};
 use crate::{ScanError, ScanOptions, ScanReport};
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
+#[cfg(target_os = "linux")]
+use crate::mvp_unix::Directory;
 #[cfg(windows)]
+use crate::mvp_windows::Directory;
+#[cfg(any(windows, target_os = "linux"))]
 use crate::{
     ExtensionStat, Finding, MVP_SCHEMA_VERSION, MVP_TOOL_VERSION, ScanSummary,
+    duplicates::{
+        DEFAULT_MAX_DUPLICATE_CANDIDATES, DEFAULT_MAX_DUPLICATE_VERIFICATIONS, DuplicateCandidate,
+        DuplicateError, DuplicateLimits, group_verified_exact, sha256_bytes,
+    },
     mvp_quality::{LineLengthUnit, measure_overlong_lines},
     mvp_text::physical_lines,
-    mvp_windows::Directory,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use ignore::{
     Match,
     gitignore::{Gitignore, GitignoreBuilder},
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::{collections::BTreeMap, ffi::OsStr, num::NonZeroUsize};
 
 pub(crate) type DirectoryObjectId = (u64, [u8; 16]);
 type PreviewBoundary<'a> = (&'a Path, Option<DirectoryObjectId>);
 
-/// A project selected and verified by the Windows preview backend.
+/// A project selected and verified by the restricted preview backend.
 #[derive(Clone)]
 pub struct PreviewProject {
     root: PathBuf,
@@ -35,37 +44,50 @@ impl PreviewProject {
     pub fn root(&self) -> &Path {
         &self.root
     }
+
+    /// Stable opaque key for this selected directory object, without a path.
+    pub fn storage_key(&self) -> String {
+        let mut hasher = Sha256Hasher::new();
+        hasher.update(b"projectsight.preview.project.v1\0");
+        hasher.update(&self.id.0.to_le_bytes());
+        hasher.update(&self.id.1);
+        encode_sha256(&hasher.finalize())
+    }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const MAX_DISCOVERED: usize = 250_000;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const MAX_DIAGNOSTIC_DETAILS: u64 = 1024;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const MAX_DIAGNOSTIC_TEXT_BYTES: usize = 512 * 1024;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const FIRST_ERROR_RESERVE_BYTES: usize = 8 * 1024;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const MAX_FINDING_PATH_BYTES: usize = 8 * 1024 * 1024;
-#[cfg(windows)]
+#[cfg(all(test, any(windows, target_os = "linux")))]
+const MAX_DUPLICATE_PATH_BYTES: usize = 64 * 1024;
+#[cfg(all(not(test), any(windows, target_os = "linux")))]
+const MAX_DUPLICATE_PATH_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(any(windows, target_os = "linux"))]
 const MAX_IGNORE_BYTES: u64 = 64 * 1024;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const MAX_IGNORE_RULES: usize = 512;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const MAX_IGNORE_RULE_BYTES: usize = 1024;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const MAX_IGNORE_FILES: usize = 512;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const DEFAULT_PRUNES: &[&str] = &["node_modules", "target", "dist", "build", ".venv", "vendor"];
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[derive(Clone)]
 struct Matcher {
     directory: PathBuf,
     matcher: Gitignore,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 struct Scanner<'a, 'observer> {
     root: &'a Path,
     options: &'a ScanOptions,
@@ -81,6 +103,10 @@ struct Scanner<'a, 'observer> {
     diagnostic_text_bytes: usize,
     retained_skips: u64,
     finding_path_bytes: usize,
+    collect_duplicates: bool,
+    duplicate_path_bytes: usize,
+    duplicate_path_budget_exceeded: bool,
+    duplicate_candidates: Vec<DuplicateCandidate>,
     cancelled: Option<&'a AtomicBool>,
     progress: Option<&'observer mut dyn FnMut(ScanProgress)>,
 }
@@ -94,10 +120,17 @@ pub struct ScanProgress {
     pub skipped_entries: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuplicateAnalysisReport {
+    pub report: ScanReport,
+    pub logical_duplicate_bytes: u64,
+}
+
 /// Scans a local directory through the platform's restricted handles.
 ///
-/// Only the Windows restricted-handle backend is wired in this preview. Other
-/// platforms fail closed rather than falling back to ordinary filesystem APIs.
+/// Windows and Linux restricted-handle backends are wired in this preview.
+/// Other platforms fail closed rather than falling back to ordinary filesystem
+/// APIs.
 pub fn scan_directory(root: &Path, options: &ScanOptions) -> Result<ScanReport, ScanError> {
     scan_directory_with_output(root, options, None)
 }
@@ -123,14 +156,33 @@ pub fn scan_directory_observed(
     observe_directory(root, None, options, cancelled, &mut progress)
 }
 
-/// Checks that the Windows preview root and application data are separate.
+/// Scans a directory and performs bounded exact-duplicate verification.
+///
+/// This is a development-preview analysis, not a formal T03 acceptance claim.
+pub fn analyze_exact_duplicates(
+    root: &Path,
+    options: &ScanOptions,
+) -> Result<DuplicateAnalysisReport, ScanError> {
+    analyze_exact_duplicates_with_output(root, options, None)
+}
+
+/// Analyzes exact duplicates while excluding an explicitly selected report path.
+pub fn analyze_exact_duplicates_with_output(
+    root: &Path,
+    options: &ScanOptions,
+    output: Option<&Path>,
+) -> Result<DuplicateAnalysisReport, ScanError> {
+    analyze_directory_inner(root, options, output, None, None, None)
+}
+
+/// Checks that the preview root and application data are separate.
 pub fn validate_preview_root(root: &Path, app_data: &Path) -> Result<(), ScanError> {
     select_preview_project(root, app_data).map(drop)
 }
 
 /// Verifies directory separation and records the selected project identity.
 pub fn select_preview_project(root: &Path, app_data: &Path) -> Result<PreviewProject, ScanError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let (_, id) = Directory::open_preview_root(root, app_data, None, None)?;
         Ok(PreviewProject {
@@ -138,7 +190,7 @@ pub fn select_preview_project(root: &Path, app_data: &Path) -> Result<PreviewPro
             id,
         })
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (root, app_data);
         Err(unsupported_platform("."))
@@ -150,11 +202,11 @@ pub fn validate_selected_preview_project(
     project: &PreviewProject,
     app_data: &Path,
 ) -> Result<(), ScanError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         Directory::open_preview_root(project.root(), app_data, None, Some(project.id)).map(drop)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (project, app_data);
         Err(unsupported_platform("."))
@@ -195,6 +247,28 @@ pub fn scan_selected_preview_project_observed(
     )
 }
 
+/// Runs verified exact-duplicate analysis on the selected restricted project.
+pub fn analyze_selected_preview_project_observed(
+    project: &PreviewProject,
+    app_data: &Path,
+    options: &ScanOptions,
+    cancelled: &AtomicBool,
+    mut progress: impl FnMut(ScanProgress),
+) -> Result<DuplicateAnalysisReport, ScanError> {
+    analyze_directory_inner(
+        project.root(),
+        options,
+        None,
+        Some(cancelled),
+        Some(&mut progress),
+        Some((app_data, Some(project.id))),
+    )
+    .map_err(|mut error| {
+        error.path = ".".to_owned();
+        error
+    })
+}
+
 fn observe_directory(
     root: &Path,
     preview: Option<PreviewBoundary<'_>>,
@@ -231,6 +305,15 @@ fn scan_directory_inner(
     progress: Option<&mut dyn FnMut(ScanProgress)>,
     preview: Option<PreviewBoundary<'_>>,
 ) -> Result<ScanReport, ScanError> {
+    validate_scan_request(root, options, cancelled)?;
+    scan_platform(root, options, output, cancelled, progress, preview)
+}
+
+fn validate_scan_request(
+    root: &Path,
+    options: &ScanOptions,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), ScanError> {
     check_cancelled(cancelled)?;
     if !root.is_absolute()
         || root
@@ -274,10 +357,10 @@ fn scan_directory_inner(
             "preview limits exceed the configured safety ceiling",
         ));
     }
-    scan_platform(root, options, output, cancelled, progress, preview)
+    Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn scan_platform(
     root: &Path,
     _options: &ScanOptions,
@@ -289,7 +372,7 @@ fn scan_platform(
     Err(unsupported_platform(root.to_string_lossy()))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn unsupported_platform(path: impl Into<String>) -> ScanError {
     ScanError::new(
         "unsupported_platform",
@@ -298,7 +381,7 @@ fn unsupported_platform(path: impl Into<String>) -> ScanError {
     )
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn empty_report() -> ScanReport {
     ScanReport {
         schema_version: MVP_SCHEMA_VERSION.to_owned(), tool_version: MVP_TOOL_VERSION.to_owned(),
@@ -306,12 +389,20 @@ fn empty_report() -> ScanReport {
             directories: 0, files: 0, bytes: 0, text_files: 0, binary_files: 0,
             unreadable_files: 0, skipped_entries: 0, physical_lines: 0, findings: 0,
             errors: 0, complete: true,
-        }, extensions: Vec::new(), findings: Vec::new(), errors: Vec::new(),
-        limitations: vec!["0.1.0 Preview: Windows restricted-handle development preview only; not T01/T03 acceptance; native race/platform acceptance is not verified.".to_owned()],
+        }, extensions: Vec::new(), findings: Vec::new(), duplicates: Vec::new(), errors: Vec::new(),
+        limitations: vec!["0.1.0 Preview: restricted-handle development preview only; not T01/T03 acceptance; native platform and race acceptance are not verified.".to_owned()],
     }
 }
 
-#[cfg(windows)]
+struct ScanExecution {
+    report: ScanReport,
+    candidates: Vec<DuplicateCandidate>,
+    read_bytes: u64,
+    root_id: DirectoryObjectId,
+    duplicate_path_budget_exceeded: bool,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 fn scan_platform(
     root: &Path,
     options: &ScanOptions,
@@ -320,6 +411,20 @@ fn scan_platform(
     progress: Option<&mut dyn FnMut(ScanProgress)>,
     preview: Option<PreviewBoundary<'_>>,
 ) -> Result<ScanReport, ScanError> {
+    scan_platform_execution(root, options, output, cancelled, progress, preview, false)
+        .map(|execution| execution.report)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn scan_platform_execution(
+    root: &Path,
+    options: &ScanOptions,
+    output: Option<&Path>,
+    cancelled: Option<&AtomicBool>,
+    progress: Option<&mut dyn FnMut(ScanProgress)>,
+    preview: Option<PreviewBoundary<'_>>,
+    collect_duplicates: bool,
+) -> Result<ScanExecution, ScanError> {
     let directory = if let Some((app_data, selected_id)) = preview {
         Directory::open_preview_root(root, app_data, cancelled, selected_id)?.0
     } else {
@@ -339,6 +444,9 @@ fn scan_platform(
     directory
         .identity()
         .map_err(|error| ScanError::new(error.code, root.to_string_lossy(), error.message))?;
+    let root_id = directory
+        .object_id(root)
+        .map_err(|error| ScanError::new(error.code, root.to_string_lossy(), error.message))?;
     let mut scanner = Scanner {
         root,
         options,
@@ -356,6 +464,10 @@ fn scan_platform(
         diagnostic_text_bytes: 0,
         retained_skips: 0,
         finding_path_bytes: 0,
+        collect_duplicates,
+        duplicate_path_bytes: 0,
+        duplicate_path_budget_exceeded: false,
+        duplicate_candidates: Vec::new(),
         cancelled,
         progress,
     };
@@ -387,14 +499,264 @@ fn scan_platform(
         ));
     }
     check_cancelled(cancelled)?;
-    Ok(scanner.report)
+    Ok(ScanExecution {
+        read_bytes: scanner.read_bytes,
+        candidates: scanner.duplicate_candidates,
+        root_id,
+        duplicate_path_budget_exceeded: scanner.duplicate_path_budget_exceeded,
+        report: scanner.report,
+    })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+fn analyze_directory_inner(
+    root: &Path,
+    options: &ScanOptions,
+    output: Option<&Path>,
+    cancelled: Option<&AtomicBool>,
+    progress: Option<&mut dyn FnMut(ScanProgress)>,
+    preview: Option<PreviewBoundary<'_>>,
+) -> Result<DuplicateAnalysisReport, ScanError> {
+    analyze_directory_inner_with_hook(root, options, output, cancelled, progress, preview, |_| {})
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn analyze_directory_inner_with_hook(
+    root: &Path,
+    options: &ScanOptions,
+    output: Option<&Path>,
+    cancelled: Option<&AtomicBool>,
+    progress: Option<&mut dyn FnMut(ScanProgress)>,
+    preview: Option<PreviewBoundary<'_>>,
+    mut before_verify: impl FnMut(&Path),
+) -> Result<DuplicateAnalysisReport, ScanError> {
+    validate_scan_request(root, options, cancelled)?;
+    let execution =
+        scan_platform_execution(root, options, output, cancelled, progress, preview, true)?;
+    if execution.duplicate_path_budget_exceeded {
+        return Err(ScanError::new(
+            "resource_limit",
+            root.to_string_lossy(),
+            "exact duplicate candidate path budget exceeded",
+        ));
+    }
+    if execution.report.has_errors() {
+        return Err(ScanError::new(
+            "analysis_incomplete",
+            root.to_string_lossy(),
+            "exact duplicate analysis requires a complete scan",
+        ));
+    }
+    let limits = DuplicateLimits {
+        max_candidates: DEFAULT_MAX_DUPLICATE_CANDIDATES.min(options.max_files),
+        max_verifications: DEFAULT_MAX_DUPLICATE_VERIFICATIONS.min(options.max_files),
+    };
+    let remaining = options.max_bytes.saturating_sub(execution.read_bytes);
+    before_verify(root);
+    let mut duplicates = verify_duplicate_candidates(
+        root,
+        execution.root_id,
+        options,
+        execution.candidates,
+        limits,
+        remaining,
+        cancelled,
+    )?;
+    let mut report = execution.report;
+    report.mode = "analyze-preview".to_owned();
+    report.duplicates = std::mem::take(&mut duplicates.groups);
+    Ok(DuplicateAnalysisReport {
+        report,
+        logical_duplicate_bytes: duplicates.logical_duplicate_bytes,
+    })
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn analyze_directory_inner(
+    root: &Path,
+    _options: &ScanOptions,
+    _output: Option<&Path>,
+    _cancelled: Option<&AtomicBool>,
+    _progress: Option<&mut dyn FnMut(ScanProgress)>,
+    _preview: Option<PreviewBoundary<'_>>,
+) -> Result<DuplicateAnalysisReport, ScanError> {
+    Err(unsupported_platform(root.to_string_lossy()))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn verify_duplicate_candidates(
+    root: &Path,
+    expected_root_id: DirectoryObjectId,
+    options: &ScanOptions,
+    candidates: Vec<DuplicateCandidate>,
+    limits: DuplicateLimits,
+    mut remaining_bytes: u64,
+    cancelled: Option<&AtomicBool>,
+) -> Result<ExactDuplicateAnalysis, ScanError> {
+    let root_directory = Directory::open_root(root, cancelled)?;
+    let actual_root_id = root_directory
+        .object_id(root)
+        .map_err(|error| ScanError::new(error.code, root.to_string_lossy(), error.message))?;
+    if actual_root_id != expected_root_id {
+        return Err(ScanError::new(
+            "project_root_changed",
+            root.to_string_lossy(),
+            "the project directory changed before duplicate verification",
+        ));
+    }
+    let mut representative_cache: Option<(String, Vec<u8>)> = None;
+    let result = group_verified_exact(candidates, limits, |representative, candidate| {
+        check_cancelled(cancelled)?;
+        let representative_is_cached = representative_cache
+            .as_ref()
+            .is_some_and(|(path, _)| path == &representative.path);
+        let required_bytes = candidate.size.saturating_add(if representative_is_cached {
+            0
+        } else {
+            representative.size
+        });
+        reserve_verification_budget(&mut remaining_bytes, required_bytes, &representative.path)?;
+        let representative_bytes = if representative_is_cached {
+            &representative_cache.as_ref().expect("checked above").1
+        } else {
+            let bytes = read_duplicate_candidate(
+                &root_directory,
+                root,
+                representative,
+                options,
+                cancelled,
+            )?;
+            representative_cache = Some((representative.path.clone(), bytes));
+            &representative_cache.as_ref().expect("just populated").1
+        };
+        let candidate_bytes =
+            read_duplicate_candidate(&root_directory, root, candidate, options, cancelled)?;
+        Ok::<_, ScanError>(representative_bytes == candidate_bytes.as_slice())
+    });
+    check_cancelled(cancelled)?;
+    result.map_err(|error| map_duplicate_error(error, root))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn read_duplicate_candidate(
+    root_directory: &Directory,
+    root: &Path,
+    candidate: &DuplicateCandidate,
+    options: &ScanOptions,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Vec<u8>, ScanError> {
+    let relative = Path::new(&candidate.path);
+    let names: Vec<_> = relative
+        .components()
+        .map(|component| match component {
+            std::path::Component::Normal(name) => Ok(name),
+            _ => Err(ScanError::new(
+                "invalid_path",
+                candidate.path.clone(),
+                "duplicate verification requires a normalized relative path",
+            )),
+        })
+        .collect::<Result<_, _>>()?;
+    let Some((file_name, directories)) = names.split_last() else {
+        return Err(ScanError::new(
+            "invalid_path",
+            candidate.path.clone(),
+            "duplicate candidate path is empty",
+        ));
+    };
+    let full_path = root.join(relative);
+    let file = if let Some((first, rest)) = directories.split_first() {
+        let mut directory = root_directory
+            .open_directory(first, &full_path)
+            .map_err(|error| relative_error(error, &candidate.path))?;
+        for name in rest {
+            directory = directory
+                .open_directory(name, &full_path)
+                .map_err(|error| relative_error(error, &candidate.path))?;
+        }
+        directory
+            .open_file(file_name, &full_path)
+            .map_err(|error| relative_error(error, &candidate.path))?
+    } else {
+        root_directory
+            .open_file(file_name, &full_path)
+            .map_err(|error| relative_error(error, &candidate.path))?
+    };
+    let before = file
+        .identity(&full_path)
+        .map_err(|error| relative_error(error, &candidate.path))?;
+    if before.links != 1 {
+        return Err(ScanError::new(
+            "multiple_links",
+            candidate.path.clone(),
+            "duplicate verification rejects multiply linked files",
+        ));
+    }
+    if before.length != candidate.size || before.length > options.max_file_bytes {
+        return Err(ScanError::new(
+            "source_changed",
+            candidate.path.clone(),
+            "duplicate candidate size changed before verification",
+        ));
+    }
+    let bytes = file
+        .read_to_end(before.length, &full_path, cancelled)
+        .map_err(|error| relative_error(error, &candidate.path))?;
+    let after = file
+        .identity(&full_path)
+        .map_err(|error| relative_error(error, &candidate.path))?;
+    if before != after || sha256_bytes(&bytes) != candidate.sha256 {
+        return Err(ScanError::new(
+            "source_changed",
+            candidate.path.clone(),
+            "duplicate candidate changed while it was verified",
+        ));
+    }
+    Ok(bytes)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn relative_error(error: ScanError, relative_path: &str) -> ScanError {
+    ScanError::new(error.code, relative_path, error.message)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn reserve_verification_budget(
+    remaining: &mut u64,
+    bytes: u64,
+    path: &str,
+) -> Result<(), ScanError> {
+    *remaining = remaining.checked_sub(bytes).ok_or_else(|| {
+        ScanError::new(
+            "resource_limit",
+            path,
+            "exact duplicate verification exceeds the remaining read budget",
+        )
+    })?;
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn map_duplicate_error(error: DuplicateError<ScanError>, root: &Path) -> ScanError {
+    match error {
+        DuplicateError::CandidateLimitExceeded { .. }
+        | DuplicateError::VerificationLimitExceeded { .. } => {
+            ScanError::new("resource_limit", root.to_string_lossy(), error.to_string())
+        }
+        DuplicateError::Verification { source, .. } => source,
+        other => ScanError::new(
+            "duplicate_verification_failed",
+            root.to_string_lossy(),
+            other.to_string(),
+        ),
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 fn ascii_lower(value: &OsStr) -> Option<String> {
     value.to_str().map(str::to_ascii_lowercase)
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn sensitive(name: &OsStr) -> bool {
     let Some(name) = ascii_lower(name) else {
         return true;
@@ -408,7 +770,7 @@ fn sensitive(name: &OsStr) -> bool {
             ".env.example" | ".env.sample" | ".env.template"
         ))
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn report_path(root: &Path, path: &Path) -> String {
     let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
         return "<unavailable>".to_owned();
@@ -416,12 +778,42 @@ fn report_path(root: &Path, path: &Path) -> String {
     if relative.is_empty() {
         ".".to_owned()
     } else {
-        relative.replace('\\', "/")
+        #[cfg(windows)]
+        {
+            relative.replace('\\', "/")
+        }
+        #[cfg(not(windows))]
+        {
+            relative.to_owned()
+        }
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl Scanner<'_, '_> {
+    fn remember_duplicate_candidate(&mut self, path: &Path, bytes: &[u8]) {
+        if !self.collect_duplicates || self.duplicate_candidates.len() >= self.options.max_files {
+            return;
+        }
+        let relative = report_path(self.root, path);
+        if relative != "<unavailable>" {
+            let Some(total) = self
+                .duplicate_path_bytes
+                .checked_add(relative.len())
+                .filter(|total| *total <= MAX_DUPLICATE_PATH_BYTES)
+            else {
+                self.duplicate_path_budget_exceeded = true;
+                return;
+            };
+            self.duplicate_path_bytes = total;
+            self.duplicate_candidates.push(DuplicateCandidate::new(
+                relative,
+                bytes.len() as u64,
+                sha256_bytes(bytes),
+            ));
+        }
+    }
+
     fn publish_progress(&mut self) {
         if let Some(progress) = self.progress.as_mut() {
             let summary = &self.report.summary;
@@ -859,6 +1251,7 @@ impl Scanner<'_, '_> {
                 .any(|byte| *byte == 0 || (*byte < 32 && !matches!(*byte, b'\t' | b'\r' | b'\n')))
         {
             self.report.summary.text_files += 1;
+            self.remember_duplicate_candidate(path, &bytes);
             self.error(
                 "text_limit",
                 path,
@@ -869,6 +1262,7 @@ impl Scanner<'_, '_> {
         if text_exceeds_limit {
             if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
                 self.report.summary.text_files += 1;
+                self.remember_duplicate_candidate(path, &bytes);
                 self.error(
                     "text_limit",
                     path,
@@ -891,6 +1285,7 @@ impl Scanner<'_, '_> {
             return;
         }
         self.report.summary.text_files += 1;
+        self.remember_duplicate_candidate(path, &bytes);
         let threshold = NonZeroUsize::new(self.options.max_line_length).expect("validated options");
         let remaining = self
             .options
@@ -935,7 +1330,7 @@ impl Scanner<'_, '_> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn decode(bytes: &[u8]) -> Option<String> {
     if bytes.starts_with(&[0xff, 0xfe, 0, 0]) || bytes.starts_with(&[0, 0, 0xfe, 0xff]) {
         return None;
@@ -986,10 +1381,33 @@ fn decode(bytes: &[u8]) -> Option<String> {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
     use std::fs;
+
+    fn test_root(label: &str) -> PathBuf {
+        #[cfg(target_os = "linux")]
+        {
+            return crate::mvp_unix::test_temp_root(label);
+        }
+        #[cfg(windows)]
+        {
+            static NEXT_TEST_ROOT: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let sequence = NEXT_TEST_ROOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "projectsight-scan-{label}-{}-{nonce}-{sequence}",
+                std::process::id(),
+            ));
+            fs::create_dir(&root).unwrap();
+            root
+        }
+    }
 
     #[test]
     fn utf8_even_length_and_utf16_odd_length_are_distinguished() {
@@ -999,12 +1417,7 @@ mod tests {
 
     #[test]
     fn scan_respects_sensitive_and_output_boundaries() {
-        let root =
-            std::env::temp_dir().join(format!("projectsight-scan-test-{}", std::process::id()));
-        if root.exists() {
-            fs::remove_dir_all(&root).unwrap();
-        }
-        fs::create_dir(&root).unwrap();
+        let root = test_root("sensitive");
         fs::write(root.join("visible.txt"), "ok\n").unwrap();
         fs::write(root.join("ignored.txt"), "ignored\n").unwrap();
         fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
@@ -1029,14 +1442,7 @@ mod tests {
 
     #[test]
     fn oversized_binary_is_not_misclassified_as_text() {
-        let root = std::env::temp_dir().join(format!(
-            "projectsight-scan-binary-limit-{}",
-            std::process::id()
-        ));
-        if root.exists() {
-            fs::remove_dir_all(&root).unwrap();
-        }
-        fs::create_dir(&root).unwrap();
+        let root = test_root("binary");
         fs::write(root.join("blob.bin"), [0u8, 1, 2, 3, 4, 5]).unwrap();
         let options = ScanOptions {
             max_text_bytes: 2,
@@ -1048,5 +1454,172 @@ mod tests {
         assert_eq!(report.summary.text_files, 0);
         assert_eq!(report.summary.physical_lines, 0);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exact_duplicate_analysis_groups_verified_text_files() {
+        let root = test_root("duplicates");
+        fs::write(root.join("b.txt"), "same\n").unwrap();
+        fs::write(root.join("a.txt"), "same\n").unwrap();
+        fs::write(root.join("c.txt"), "different\n").unwrap();
+        let analysis = analyze_exact_duplicates(&root, &ScanOptions::default()).unwrap();
+        assert!(analysis.report.summary.complete);
+        assert_eq!(analysis.report.duplicates.len(), 1);
+        let group = &analysis.report.duplicates[0];
+        assert_eq!(group.size, 5);
+        assert_eq!(group.members, ["a.txt", "b.txt"]);
+        assert_eq!(group.duplicate_logical_bytes, 5);
+        assert_eq!(analysis.logical_duplicate_bytes, 5);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exact_duplicate_analysis_requires_complete_scan_and_verification_budget() {
+        let root = test_root("duplicate-limits");
+        fs::write(root.join("a.txt"), "same\n").unwrap();
+        fs::write(root.join("b.txt"), "same\n").unwrap();
+
+        let incomplete = analyze_exact_duplicates(
+            &root,
+            &ScanOptions {
+                max_files: 1,
+                ..ScanOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(incomplete.code, "analysis_incomplete");
+
+        let no_verification_budget = analyze_exact_duplicates(
+            &root,
+            &ScanOptions {
+                max_bytes: 10,
+                ..ScanOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(no_verification_budget.code, "resource_limit");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exact_duplicate_verification_rejects_root_replacement() {
+        let root = test_root("duplicate-root");
+        fs::write(root.join("a.txt"), "same\n").unwrap();
+        fs::write(root.join("b.txt"), "same\n").unwrap();
+        let moved = PathBuf::from(format!("{}-moved", root.display()));
+        let error = analyze_directory_inner_with_hook(
+            &root,
+            &ScanOptions::default(),
+            None,
+            None,
+            None,
+            None,
+            |path| {
+                fs::rename(path, &moved).unwrap();
+                fs::create_dir(path).unwrap();
+                fs::write(path.join("a.txt"), "same\n").unwrap();
+                fs::write(path.join("b.txt"), "same\n").unwrap();
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "project_root_changed");
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(moved).unwrap();
+    }
+
+    #[test]
+    fn exact_duplicate_candidate_paths_are_bounded() {
+        let root = test_root("duplicate-paths");
+        for index in 0..1_200 {
+            let name = format!("{}-{index:04}.txt", "a".repeat(56));
+            fs::write(root.join(name), []).unwrap();
+        }
+        let error = analyze_exact_duplicates(&root, &ScanOptions::default()).unwrap_err();
+        assert_eq!(error.code, "resource_limit");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_duplicate_verification_preserves_backslash_filenames() {
+        let root = crate::mvp_unix::test_temp_root("duplicate-backslash");
+        fs::write(root.join("a\\.env"), "same\n").unwrap();
+        fs::write(root.join("b.txt"), "same\n").unwrap();
+        fs::create_dir(root.join("a")).unwrap();
+        fs::write(root.join("a").join(".env"), "protected\n").unwrap();
+        let analysis = analyze_exact_duplicates(&root, &ScanOptions::default()).unwrap();
+        assert_eq!(analysis.report.duplicates.len(), 1);
+        assert_eq!(analysis.report.duplicates[0].members, ["a\\.env", "b.txt"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_scan_keeps_empty_text_and_rejects_links_before_reading() {
+        use std::os::unix::fs::symlink;
+
+        let root = crate::mvp_unix::test_temp_root("links");
+        fs::write(root.join("empty.txt"), []).unwrap();
+        fs::write(root.join("real.txt"), "content\n").unwrap();
+        fs::hard_link(root.join("real.txt"), root.join("alias.txt")).unwrap();
+        symlink("real.txt", root.join("link.txt")).unwrap();
+
+        let report = scan_directory(&root, &ScanOptions::default()).unwrap();
+        assert_eq!(report.summary.files, 1);
+        assert_eq!(report.summary.text_files, 1);
+        assert_eq!(report.summary.bytes, 0);
+        assert_eq!(report.summary.physical_lines, 0);
+        assert!(!report.summary.complete);
+        assert_eq!(
+            report
+                .errors
+                .iter()
+                .filter(|error| error.code == "multiple_links")
+                .count(),
+            2
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.code == "reparse_point")
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .all(|error| !Path::new(&error.path).is_absolute())
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_scan_cancels_and_detects_selected_root_replacement() {
+        let fixture = crate::mvp_unix::test_temp_root("root");
+        let project = fixture.join("project");
+        let app_data = fixture.join("app-data");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir(&app_data).unwrap();
+        fs::write(project.join("file.txt"), "one\n").unwrap();
+
+        let cancelled = AtomicBool::new(true);
+        let error = scan_directory_observed(&project, &ScanOptions::default(), &cancelled, |_| {})
+            .unwrap_err();
+        assert_eq!(error.code, "scan_cancelled");
+
+        let selected = select_preview_project(&project, &app_data).unwrap();
+        let moved = fixture.join("moved");
+        fs::rename(&project, &moved).unwrap();
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("replacement.txt"), "two\n").unwrap();
+        assert_eq!(
+            validate_selected_preview_project(&selected, &app_data)
+                .unwrap_err()
+                .code,
+            "project_root_changed"
+        );
+
+        fs::remove_dir_all(fixture).unwrap();
     }
 }

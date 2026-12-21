@@ -10,7 +10,7 @@ use crate::mvp_windows::{File, Identity, PinnedDirectory, sqlite_file_matches};
 
 use super::{
     DESKTOP_DATABASE_NAME, database_error, database_path, database_runtime, desktop_path_parts,
-    prepare_append, query_history_page, query_report, read_committed, save_on_connection,
+    prepare_append, query_history_page, query_report_record, read_committed, save_on_connection,
     sql_error, validate_history_page, validate_report_id,
 };
 
@@ -27,13 +27,18 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-pub(super) fn append(path: &Path, report: &ScanReport) -> Result<i64, ScanError> {
-    append_inner(path, report, |_| Ok(()))
+pub(super) fn append(
+    path: &Path,
+    report: &ScanReport,
+    project_key: Option<&str>,
+) -> Result<i64, ScanError> {
+    append_inner(path, report, project_key, |_| Ok(()))
 }
 
 fn append_inner(
     path: &Path,
     report: &ScanReport,
+    project_key: Option<&str>,
     mut before_publish: impl FnMut(&Path) -> Result<(), ScanError>,
 ) -> Result<i64, ScanError> {
     let runtime = database_runtime(path)?;
@@ -77,7 +82,9 @@ fn append_inner(
             .execute(&mut connection)
             .await
             .map_err(|error| sql_error("database_open_failed", path, error))?;
-            let id = save_on_connection(&mut connection, path, report, &json, timestamp).await?;
+            let id =
+                save_on_connection(&mut connection, path, report, &json, timestamp, project_key)
+                    .await?;
             let checks: Vec<String> = sqlx::query_scalar("PRAGMA quick_check")
                 .fetch_all(&mut connection)
                 .await
@@ -159,6 +166,13 @@ pub(super) fn list(
 }
 
 pub(super) fn load(path: &Path, id: i64) -> Result<ScanReport, ScanError> {
+    load_with_project(path, id).map(|(report, _)| report)
+}
+
+pub(super) fn load_with_project(
+    path: &Path,
+    id: i64,
+) -> Result<(ScanReport, Option<String>), ScanError> {
     validate_report_id(path, id)?;
     let locked = LockedDirectory::open(path)?;
     let source = locked.open_source(path)?;
@@ -182,7 +196,7 @@ pub(super) fn load(path: &Path, id: i64) -> Result<ScanReport, ScanError> {
     drop(source);
     let stage_identity = stage.identity(path)?;
     let runtime = database_runtime(path)?;
-    let report = runtime.block_on(async {
+    let record = runtime.block_on(async {
         let options = SqliteConnectOptions::new()
             .filename(&stage.path)
             .read_only(true)
@@ -193,7 +207,7 @@ pub(super) fn load(path: &Path, id: i64) -> Result<ScanReport, ScanError> {
         let operation = async {
             verify_open_handle(&mut connection, &stage_identity, path).await?;
             read_committed(&mut connection, path, async |connection| {
-                query_report(connection, path, id).await
+                query_report_record(connection, path, id).await
             })
             .await
         }
@@ -206,7 +220,7 @@ pub(super) fn load(path: &Path, id: i64) -> Result<ScanReport, ScanError> {
         }
     })?;
     stage.discard(path)?;
-    report.ok_or_else(|| {
+    record.ok_or_else(|| {
         database_error(
             "database_report_not_found",
             path,
@@ -493,13 +507,15 @@ mod tests {
     use super::*;
 
     fn scratch(label: &str) -> PathBuf {
+        static NEXT_SCRATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence = NEXT_SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "projectsight-desktop-store-{label}-{}-{nonce}",
-            std::process::id()
+            "projectsight-desktop-store-{label}-{}-{nonce}-{sequence}",
+            std::process::id(),
         ));
         fs::create_dir(&path).unwrap();
         path
@@ -525,6 +541,7 @@ mod tests {
             },
             extensions: Vec::new(),
             findings: Vec::new(),
+            duplicates: Vec::new(),
             errors: Vec::new(),
             limitations: vec!["race test".to_owned()],
         }
@@ -536,13 +553,13 @@ mod tests {
         let directory = root.join("desktop");
         store::prepare_desktop_data_dir(&directory).unwrap();
         let database = directory.join(DESKTOP_DATABASE_NAME);
-        append(&database, &report()).unwrap();
+        append(&database, &report(), None).unwrap();
 
         let replacement = root.join("replacement.sqlite3");
         store::save_scan_report(&replacement, &report()).unwrap();
         let replacement_before = fs::read(&replacement).unwrap();
 
-        let error = append_inner(&database, &report(), |target| {
+        let error = append_inner(&database, &report(), None, |target| {
             fs::remove_file(target).unwrap();
             fs::hard_link(&replacement, target).unwrap();
             Ok(())

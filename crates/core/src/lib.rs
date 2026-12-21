@@ -4,10 +4,12 @@
 use sqlx::{Connection, SqliteConnection};
 
 mod mvp;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 mod mvp_quality;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 mod mvp_text;
+#[cfg(target_os = "linux")]
+mod mvp_unix;
 #[cfg(windows)]
 mod mvp_windows;
 
@@ -16,6 +18,8 @@ pub use mvp::{
     ScanReport, ScanSummary,
 };
 
+pub mod duplicates;
+pub mod history_diff;
 pub mod report;
 pub mod scan;
 pub mod store;

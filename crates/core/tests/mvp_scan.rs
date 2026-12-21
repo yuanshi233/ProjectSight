@@ -8,21 +8,24 @@ use projectsight_core::scan::{
 use projectsight_core::{ScanOptions, ScanReport};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
 struct Fixture {
     root: PathBuf,
 }
 impl Fixture {
     fn new(name: &str) -> Self {
+        let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
         let id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "projectsight-mvp-{name}-{}-{id}",
-            std::process::id()
+            "projectsight-mvp-{name}-{}-{id}-{sequence}",
+            std::process::id(),
         ));
         fs::create_dir(&root).expect("create isolated fixture");
         Self { root }

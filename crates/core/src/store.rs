@@ -82,9 +82,9 @@ async fn save(
         .await
         .map_err(|error| sql_error("database_open_failed", path, error))?;
     let result = save_on_connection(&mut connection, path, report, json, timestamp).await;
-    let close = connection.close().await;
-    result?;
-    close.map_err(|error| sql_error("database_close_failed", path, error))
+    // Wait for shutdown without changing the result of the transaction.
+    let _ = connection.close().await;
+    result
 }
 
 async fn save_on_connection(

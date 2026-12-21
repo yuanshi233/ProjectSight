@@ -438,3 +438,29 @@ fn store_preserves_unrecognized_version_zero_database() {
         assert_eq!(value, "keep me");
     });
 }
+
+#[test]
+fn store_preserves_a_newer_schema_and_its_history() {
+    let scratch = Scratch::new();
+    let database = scratch.join("future.sqlite");
+    let report = sample_report();
+    store::save_scan_report(&database, &report).unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let options = SqliteConnectOptions::new().filename(&database);
+    runtime.block_on(async {
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::query("PRAGMA user_version = 2")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+    });
+    let before = fs::read(&database).unwrap();
+
+    let error = store::save_scan_report(&database, &report).unwrap_err();
+    assert_eq!(error.code, "database_newer_schema");
+    assert_eq!(fs::read(&database).unwrap(), before);
+}

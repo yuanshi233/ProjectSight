@@ -1,25 +1,34 @@
 //! Bounded, read-only preview scan. This is not a T01/T03 acceptance claim.
 
-use crate::mvp_quality::{LineLengthUnit, measure_overlong_lines};
-use crate::mvp_text::physical_lines;
-#[cfg(windows)]
-use crate::mvp_windows::Directory;
-use crate::{
-    ExtensionStat, Finding, MVP_SCHEMA_VERSION, MVP_TOOL_VERSION, ScanError, ScanOptions,
-    ScanReport, ScanSummary,
-};
-use ignore::Match;
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use std::collections::BTreeMap;
-use std::ffi::OsStr;
-use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use crate::{ScanError, ScanOptions, ScanReport};
+use std::path::Path;
 
+#[cfg(windows)]
+use crate::{
+    ExtensionStat, Finding, MVP_SCHEMA_VERSION, MVP_TOOL_VERSION, ScanSummary,
+    mvp_quality::{LineLengthUnit, measure_overlong_lines},
+    mvp_text::physical_lines,
+    mvp_windows::Directory,
+};
+#[cfg(windows)]
+use ignore::{
+    Match,
+    gitignore::{Gitignore, GitignoreBuilder},
+};
+#[cfg(windows)]
+use std::{collections::BTreeMap, ffi::OsStr, num::NonZeroUsize, path::PathBuf};
+
+#[cfg(windows)]
 const MAX_DISCOVERED: usize = 250_000;
+#[cfg(windows)]
 const MAX_IGNORE_BYTES: u64 = 64 * 1024;
+#[cfg(windows)]
 const MAX_IGNORE_RULES: usize = 512;
+#[cfg(windows)]
 const MAX_IGNORE_RULE_BYTES: usize = 1024;
+#[cfg(windows)]
 const MAX_IGNORE_FILES: usize = 512;
+#[cfg(windows)]
 const DEFAULT_PRUNES: &[&str] = &["node_modules", "target", "dist", "build", ".venv", "vendor"];
 
 #[cfg(windows)]

@@ -4,7 +4,9 @@
 use sqlx::{Connection, SqliteConnection};
 
 mod mvp;
+#[cfg(any(windows, test))]
 mod mvp_quality;
+#[cfg(any(windows, test))]
 mod mvp_text;
 #[cfg(windows)]
 mod mvp_windows;

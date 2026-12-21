@@ -10,4 +10,6 @@ tauri-build = "=2.8.1"
 
 [dependencies]
 projectsight-core = { path = "../../../crates/core", version = "=0.1.0" }
+rfd = { version = "=0.18.0", default-features = false, features = ["gtk3"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 tauri = { version = "=2.13.1", default-features = false, features = ["custom-protocol", "wry", "x11"] }

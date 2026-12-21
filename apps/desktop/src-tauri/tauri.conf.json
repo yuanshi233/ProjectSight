@@ -9,13 +9,20 @@
     "windows": [],
     "withGlobalTauri": false,
     "security": {
-      "csp": "default-src 'none'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "capabilities": [
         {
-          "identifier": "bootstrap-no-permissions",
+          "identifier": "desktop-preview",
           "local": true,
           "windows": ["main"],
-          "permissions": []
+          "permissions": [
+            "allow-choose-preview-project",
+            "allow-start-preview-scan",
+            "allow-cancel-preview-scan",
+            "allow-list-preview-history",
+            "allow-load-preview-report",
+            "allow-export-preview-report"
+          ]
         }
       ]
     }

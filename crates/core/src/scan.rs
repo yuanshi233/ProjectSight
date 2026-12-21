@@ -515,13 +515,32 @@ impl Scanner<'_> {
         let stat = self.extensions.entry(extension).or_default();
         stat.0 += 1;
         stat.1 += bytes.len() as u64;
-        if bytes.len() as u64 > self.options.max_text_bytes {
+        let text_exceeds_limit = bytes.len() as u64 > self.options.max_text_bytes;
+        if text_exceeds_limit
+            && !bytes
+                .iter()
+                .take(8 * 1024)
+                .any(|byte| *byte == 0 || (*byte < 32 && !matches!(*byte, b'\t' | b'\r' | b'\n')))
+        {
             self.report.summary.text_files += 1;
             self.error(
                 "text_limit",
                 path,
                 "text exceeds max_text_bytes; lines/findings unavailable",
             );
+            return;
+        }
+        if text_exceeds_limit {
+            if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+                self.report.summary.text_files += 1;
+                self.error(
+                    "text_limit",
+                    path,
+                    "UTF-16 text exceeds max_text_bytes; lines/findings unavailable",
+                );
+            } else {
+                self.report.summary.binary_files += 1;
+            }
             return;
         }
         let Some(text) = decode(&bytes) else {
@@ -675,6 +694,29 @@ mod tests {
                 .iter()
                 .any(|error| error.path.contains(".env"))
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn oversized_binary_is_not_misclassified_as_text() {
+        let root = std::env::temp_dir().join(format!(
+            "projectsight-scan-binary-limit-{}",
+            std::process::id()
+        ));
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("blob.bin"), [0u8, 1, 2, 3, 4, 5]).unwrap();
+        let options = ScanOptions {
+            max_text_bytes: 2,
+            ..ScanOptions::default()
+        };
+        let report = scan_directory(&root, &options).unwrap();
+        assert!(report.summary.complete, "{:?}", report.errors);
+        assert_eq!(report.summary.binary_files, 1);
+        assert_eq!(report.summary.text_files, 0);
+        assert_eq!(report.summary.physical_lines, 0);
         fs::remove_dir_all(root).unwrap();
     }
 }

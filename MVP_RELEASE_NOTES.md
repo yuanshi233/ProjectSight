@@ -35,4 +35,4 @@ target\release\projectsight.exe scan "D:\Projects\Example" --output "D:\Reports\
 
 ## 证据
 
-开发证据位于 `artifacts/mvp-0.1.0-preview/evidence/`：实际命令日志、自扫描 JSON、测试汇总和独立代理审查。它们不代表人工审批或原生平台签收。包内未包含 LICENSE，因为 PD-01 尚未裁决。
+交付包的 `evidence/` 包含实际命令日志、自扫描 JSON、校验摘要和版本输出。它们不代表人工审批或原生平台签收。工作区外部证据位于 `D:\demo\ProjectSight-mvp-worktrees\evidence\`。包内未包含 LICENSE，因为 PD-01 尚未裁决。

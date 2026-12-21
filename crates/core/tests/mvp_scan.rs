@@ -1,0 +1,255 @@
+#![cfg(windows)]
+
+use projectsight_core::scan::scan_directory;
+use projectsight_core::{ScanOptions, ScanReport};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+struct Fixture {
+    root: PathBuf,
+}
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "projectsight-mvp-{name}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).expect("create isolated fixture");
+        Self { root }
+    }
+    fn write(&self, relative: &str, bytes: impl AsRef<[u8]>) {
+        let path = self.root.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("fixture directory");
+        }
+        fs::write(path, bytes).expect("fixture file");
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
+    fn visit(root: &Path, directory: &Path, result: &mut Vec<(String, Vec<u8>)>) {
+        for entry in fs::read_dir(directory).expect("snapshot directory") {
+            let entry = entry.expect("snapshot entry");
+            let path = entry.path();
+            if entry.file_type().expect("snapshot type").is_dir() {
+                visit(root, &path, result);
+            } else {
+                result.push((
+                    path.strip_prefix(root)
+                        .expect("relative")
+                        .to_string_lossy()
+                        .into_owned(),
+                    fs::read(path).expect("snapshot content"),
+                ));
+            }
+        }
+    }
+    let mut result = Vec::new();
+    visit(root, root, &mut result);
+    result.sort_by(|a, b| a.0.cmp(&b.0));
+    result
+}
+fn scan(root: &Path, options: ScanOptions) -> ScanReport {
+    scan_directory(root, &options).expect("scan report")
+}
+
+#[test]
+fn real_scan_counts_text_extensions_and_long_lines_without_writes() {
+    let fixture = Fixture::new("success");
+    fixture.write("src/main.rs", "fn main() {}\n01234567890123");
+    fixture.write("README.md", b"# Example\r\n\r\n");
+    fixture.write("data.bin", [0, 1, 2]);
+    let before = snapshot(&fixture.root);
+    let options = ScanOptions {
+        max_line_length: 12,
+        ..ScanOptions::default()
+    };
+    let report = scan(&fixture.root, options);
+    assert!(report.summary.complete, "{:?}", report.errors);
+    assert_eq!(
+        (
+            report.summary.directories,
+            report.summary.files,
+            report.summary.bytes
+        ),
+        (2, 3, 43)
+    );
+    assert_eq!(
+        (
+            report.summary.text_files,
+            report.summary.binary_files,
+            report.summary.physical_lines
+        ),
+        (2, 1, 4)
+    );
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(
+        (report.findings[0].rule_id.as_str(), report.findings[0].line),
+        ("quality.line-length", 2)
+    );
+    assert!(
+        report
+            .extensions
+            .iter()
+            .any(|stat| stat.extension == "rs" && stat.files == 1)
+    );
+    assert_eq!(
+        snapshot(&fixture.root),
+        before,
+        "scan must not modify the target"
+    );
+}
+
+#[test]
+fn hard_exclusions_prunes_and_complete_gitignore_are_enforced() {
+    let fixture = Fixture::new("ignore");
+    fixture.write(".gitignore", "ignored.txt\nnested/\n");
+    fixture.write("keep.txt", "keep");
+    fixture.write("ignored.txt", "must not be counted");
+    fixture.write("nested/hidden.txt", "must not be counted");
+    fixture.write("target/generated.rs", "must not be counted");
+    fixture.write(".git/config", "must not be opened");
+    fixture.write(".env", "must not be opened");
+    fixture.write(".env.example", "template");
+    fixture.write(".ignore", "keep.txt\n");
+    let report = scan(&fixture.root, ScanOptions::default());
+    assert!(report.summary.complete, "{:?}", report.errors);
+    assert_eq!(
+        report.summary.files, 4,
+        "keep, .ignore, .gitignore, template"
+    );
+    assert!(report.summary.skipped_entries >= 5);
+    assert!(report.findings.is_empty());
+}
+
+#[test]
+fn invalid_gitignore_prunes_descendants_instead_of_partially_matching() {
+    let fixture = Fixture::new("invalid-ignore");
+    fixture.write(".gitignore", b"keep.tmp\n\xff\n");
+    fixture.write("keep.tmp", "not published after invalid later rule");
+    fixture.write("other.txt", "not published after invalid later rule");
+    let report = scan(&fixture.root, ScanOptions::default());
+    assert!(!report.summary.complete);
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.code == "invalid_ignore_encoding")
+    );
+    assert_eq!(report.summary.files, 0);
+}
+
+#[test]
+fn invalid_roots_and_resource_limits_fail_closed() {
+    let fixture = Fixture::new("limits");
+    fixture.write("a.txt", "abcd");
+    fixture.write("b.txt", "efgh");
+    assert_eq!(
+        scan_directory(Path::new("relative"), &ScanOptions::default())
+            .expect_err("relative root")
+            .code,
+        "invalid_path"
+    );
+    let file = fixture.root.join("a.txt");
+    assert!(scan_directory(&file, &ScanOptions::default()).is_err());
+    let limited = scan(
+        &fixture.root,
+        ScanOptions {
+            max_files: 1,
+            ..ScanOptions::default()
+        },
+    );
+    assert!(!limited.summary.complete);
+    assert!(
+        limited
+            .errors
+            .iter()
+            .any(|error| error.code == "resource_limit")
+    );
+    let bytes = scan(
+        &fixture.root,
+        ScanOptions {
+            max_bytes: 4,
+            ..ScanOptions::default()
+        },
+    );
+    assert!(!bytes.summary.complete);
+    assert_eq!(
+        bytes.summary.bytes, 4,
+        "ignore/config bytes never enter source-byte summary"
+    );
+    assert!(
+        bytes
+            .errors
+            .iter()
+            .any(|error| error.code == "resource_limit")
+    );
+}
+
+#[test]
+fn symlink_or_junction_is_rejected_without_reading_its_target() {
+    let fixture = Fixture::new("reparse");
+    fixture.write("root/keep.txt", "keep");
+    fixture.write("outside/secret.txt", "sentinel");
+    let root = fixture.root.join("root");
+    let link = root.join("link");
+    let target = fixture.root.join("outside");
+    let created = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .status()
+        .expect("create junction");
+    assert!(
+        created.success(),
+        "junction fixture is required for this test"
+    );
+    let before = snapshot(&fixture.root.join("outside"));
+    let report = scan(&root, ScanOptions::default());
+    assert!(!report.summary.complete);
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.code == "reparse_point")
+    );
+    assert_eq!(report.summary.files, 1);
+    assert_eq!(snapshot(&target), before);
+}
+
+#[test]
+fn depth_and_text_limits_report_incomplete_results() {
+    let fixture = Fixture::new("partial");
+    fixture.write(
+        "nested/deep/file.txt",
+        "too long for the configured text limit",
+    );
+    let depth = scan(
+        &fixture.root,
+        ScanOptions {
+            max_depth: 1,
+            ..ScanOptions::default()
+        },
+    );
+    assert!(!depth.summary.complete);
+    assert!(depth.errors.iter().any(|error| error.code == "depth_limit"));
+    let text = scan(
+        &fixture.root,
+        ScanOptions {
+            max_text_bytes: 4,
+            ..ScanOptions::default()
+        },
+    );
+    assert!(!text.summary.complete);
+    assert!(text.errors.iter().any(|error| error.code == "text_limit"));
+}

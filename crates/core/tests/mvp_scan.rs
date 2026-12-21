@@ -228,21 +228,46 @@ fn symlink_or_junction_is_rejected_without_reading_its_target() {
 }
 
 #[test]
-fn depth_and_text_limits_report_incomplete_results() {
+fn max_depth_includes_the_boundary_directory_and_prunes_its_children() {
+    let fixture = Fixture::new("depth");
+    fixture.write("root.txt", "root file");
+    let at_depth = |max_depth| {
+        scan(
+            &fixture.root,
+            ScanOptions {
+                max_depth,
+                ..ScanOptions::default()
+            },
+        )
+    };
+
+    let root_only = at_depth(0);
+    assert!(root_only.summary.complete, "{:?}", root_only.errors);
+    assert_eq!(root_only.summary.directories, 1);
+    assert_eq!(root_only.summary.files, 1);
+
+    fixture.write("nested/file.txt", "boundary file");
+    let at_limit = at_depth(1);
+    assert!(at_limit.summary.complete, "{:?}", at_limit.errors);
+    assert_eq!(at_limit.summary.directories, 2);
+    assert_eq!(at_limit.summary.files, 2);
+
+    fixture.write("nested/deep/file.txt", "pruned file");
+    let beyond_limit = at_depth(1);
+    assert!(!beyond_limit.summary.complete);
+    assert_eq!(beyond_limit.summary.directories, 2);
+    assert_eq!(beyond_limit.summary.files, 2);
+    assert_eq!(beyond_limit.errors.len(), 1);
+    assert_eq!(beyond_limit.errors[0].code, "depth_limit");
+}
+
+#[test]
+fn text_limit_reports_incomplete_results() {
     let fixture = Fixture::new("partial");
     fixture.write(
         "nested/deep/file.txt",
         "too long for the configured text limit",
     );
-    let depth = scan(
-        &fixture.root,
-        ScanOptions {
-            max_depth: 1,
-            ..ScanOptions::default()
-        },
-    );
-    assert!(!depth.summary.complete);
-    assert!(depth.errors.iter().any(|error| error.code == "depth_limit"));
     let text = scan(
         &fixture.root,
         ScanOptions {

@@ -330,14 +330,6 @@ impl Scanner<'_> {
         if self.fatal {
             return;
         }
-        if depth >= self.options.max_depth {
-            self.error(
-                "depth_limit",
-                &path,
-                "maximum directory depth reached; directory pruned",
-            );
-            return;
-        }
         if let Err(error) = directory.identity() {
             self.error(error.code, &path, error.message);
             return;
@@ -476,6 +468,14 @@ impl Scanner<'_> {
                 return Ok(());
             }
             if entry.is_directory {
+                if depth == self.options.max_depth {
+                    self.error(
+                        "depth_limit",
+                        &child,
+                        "directory exceeds maximum scan depth and was pruned",
+                    );
+                    return Ok(());
+                }
                 if self.dir_entries >= self.options.max_files * 4 {
                     self.limit(&child, "directory entry budget exceeded");
                     return Ok(());

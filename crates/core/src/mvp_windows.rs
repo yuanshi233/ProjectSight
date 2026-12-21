@@ -202,14 +202,18 @@ fn error(code: &str, path: &Path, detail: impl std::fmt::Display) -> ScanError {
 
 fn wide_component(name: &OsStr) -> Result<Vec<u16>, ScanError> {
     let text = name.to_str().ok_or_else(|| {
-        ScanError::new("invalid_path", name.to_string_lossy(), "path is not valid Unicode")
+        ScanError::new(
+            "invalid_path",
+            name.to_string_lossy(),
+            "path is not valid Unicode",
+        )
     })?;
     if text.is_empty()
         || matches!(text, "." | "..")
         || text.ends_with(['.', ' '])
-        || text.chars().any(|character| {
-            character.is_control() || matches!(character, '/' | '\\' | ':')
-        })
+        || text
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '/' | '\\' | ':'))
     {
         return Err(ScanError::new(
             "invalid_path_component",
@@ -219,12 +223,21 @@ fn wide_component(name: &OsStr) -> Result<Vec<u16>, ScanError> {
     }
     let wide: Vec<u16> = name.encode_wide().collect();
     if wide.contains(&0) || wide.len() > u16::MAX as usize / 2 {
-        return Err(ScanError::new("invalid_path", text, "invalid NT object name"));
+        return Err(ScanError::new(
+            "invalid_path",
+            text,
+            "invalid NT object name",
+        ));
     }
     Ok(wide)
 }
 
-fn open_native(parent: Handle, name: &mut [u16], directory: bool, path: &Path) -> Result<OwnedHandle, ScanError> {
+fn open_native(
+    parent: Handle,
+    name: &mut [u16],
+    directory: bool,
+    path: &Path,
+) -> Result<OwnedHandle, ScanError> {
     let byte_length = (name.len() * 2) as u16;
     let mut object_name = UnicodeString {
         length: byte_length,
@@ -240,7 +253,10 @@ fn open_native(parent: Handle, name: &mut [u16], directory: bool, path: &Path) -
         security_descriptor: ptr::null_mut(),
         security_quality_of_service: ptr::null_mut(),
     };
-    let mut io_status = IoStatusBlock { status: 0, information: 0 };
+    let mut io_status = IoStatusBlock {
+        status: 0,
+        information: 0,
+    };
     let mut handle = ptr::null_mut();
     // SAFETY: all pointers refer to live, correctly sized local values; the
     // name remains alive for this synchronous call and no output aliasing occurs.
@@ -248,7 +264,11 @@ fn open_native(parent: Handle, name: &mut [u16], directory: bool, path: &Path) -
         NtCreateFile(
             &mut handle,
             FILE_READ_ATTRIBUTES
-                | if directory { FILE_TRAVERSE | FILE_READ_DATA } else { FILE_READ_DATA }
+                | if directory {
+                    FILE_TRAVERSE | FILE_READ_DATA
+                } else {
+                    FILE_READ_DATA
+                }
                 | SYNCHRONIZE,
             &mut attributes,
             &mut io_status,
@@ -273,10 +293,17 @@ fn open_native(parent: Handle, name: &mut [u16], directory: bool, path: &Path) -
         } else {
             "open_failed"
         };
-        return Err(error(code, path, format!("NtCreateFile NTSTATUS=0x{:08x}", status as u32)));
+        return Err(error(
+            code,
+            path,
+            format!("NtCreateFile NTSTATUS=0x{:08x}", status as u32),
+        ));
     }
     let owned = OwnedHandle(handle);
-    let mut tag = AttributeTagInfo { attributes: 0, reparse_tag: 0 };
+    let mut tag = AttributeTagInfo {
+        attributes: 0,
+        reparse_tag: 0,
+    };
     // SAFETY: the handle is live and tag has the exact SDK structure layout.
     let valid = unsafe {
         GetFileInformationByHandleEx(
@@ -288,11 +315,19 @@ fn open_native(parent: Handle, name: &mut [u16], directory: bool, path: &Path) -
             && GetFileType(owned.0) == FILE_TYPE_DISK
     };
     if !valid || tag.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(error("reparse_point", path, "reparse points and special objects are rejected"));
+        return Err(error(
+            "reparse_point",
+            path,
+            "reparse points and special objects are rejected",
+        ));
     }
     if (tag.attributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
         return Err(error(
-            if directory { "root_not_directory" } else { "not_regular_file" },
+            if directory {
+                "root_not_directory"
+            } else {
+                "not_regular_file"
+            },
             path,
             "unexpected file object type",
         ));
@@ -306,12 +341,28 @@ impl Directory {
         let disk = match components.next() {
             Some(Component::Prefix(prefix)) => match prefix.kind() {
                 Prefix::Disk(letter) if letter.is_ascii_alphabetic() => letter as char,
-                _ => return Err(error("root_unavailable", path, "only a local drive root is supported")),
+                _ => {
+                    return Err(error(
+                        "root_unavailable",
+                        path,
+                        "only a local drive root is supported",
+                    ));
+                }
             },
-            _ => return Err(error("root_unavailable", path, "an absolute local drive path is required")),
+            _ => {
+                return Err(error(
+                    "root_unavailable",
+                    path,
+                    "an absolute local drive path is required",
+                ));
+            }
         };
         if !matches!(components.next(), Some(Component::RootDir)) {
-            return Err(error("root_unavailable", path, "an absolute local drive path is required"));
+            return Err(error(
+                "root_unavailable",
+                path,
+                "an absolute local drive path is required",
+            ));
         }
         let mut suffix = String::new();
         for component in components {
@@ -323,10 +374,14 @@ impl Directory {
             suffix.push_str(name.to_str().expect("validated Unicode component"));
             drop(wide);
         }
-        let device: Vec<u16> = OsStr::new(&format!("{disk}:")).encode_wide().chain(Some(0)).collect();
+        let device: Vec<u16> = OsStr::new(&format!("{disk}:"))
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
         let mut target = [0u16; 1024];
         // SAFETY: device is NUL terminated and target is writable for its stated size.
-        let length = unsafe { QueryDosDeviceW(device.as_ptr(), target.as_mut_ptr(), target.len() as u32) };
+        let length =
+            unsafe { QueryDosDeviceW(device.as_ptr(), target.as_mut_ptr(), target.len() as u32) };
         if length == 0 {
             return Err(error("root_unavailable", path, "QueryDosDeviceW failed"));
         }
@@ -350,18 +405,32 @@ impl Directory {
                 filesystem.len() as u32,
             ) != 0
         };
-        if !ntfs || filesystem.iter().copied().take_while(|&unit| unit != 0).ne("NTFS".encode_utf16()) {
-            return Err(error("unsupported_filesystem", path, "the preview requires NTFS"));
+        if !ntfs
+            || filesystem
+                .iter()
+                .copied()
+                .take_while(|&unit| unit != 0)
+                .ne("NTFS".encode_utf16())
+        {
+            return Err(error(
+                "unsupported_filesystem",
+                path,
+                "the preview requires NTFS",
+            ));
         }
         Ok(Self { handle })
     }
 
     pub(crate) fn open_directory(&self, name: &OsStr, path: &Path) -> Result<Self, ScanError> {
-        Ok(Self { handle: open_native(self.handle.0, &mut wide_component(name)?, true, path)? })
+        Ok(Self {
+            handle: open_native(self.handle.0, &mut wide_component(name)?, true, path)?,
+        })
     }
 
     pub(crate) fn open_file(&self, name: &OsStr, path: &Path) -> Result<File, ScanError> {
-        Ok(File { handle: open_native(self.handle.0, &mut wide_component(name)?, false, path)? })
+        Ok(File {
+            handle: open_native(self.handle.0, &mut wide_component(name)?, false, path)?,
+        })
     }
 
     pub(crate) fn identity(&self) -> Result<Identity, ScanError> {
@@ -375,7 +444,10 @@ impl Directory {
         let mut buffer = vec![0u8; 64 * 1024];
         let mut restart = 1u8;
         loop {
-            let mut io_status = IoStatusBlock { status: 0, information: 0 };
+            let mut io_status = IoStatusBlock {
+                status: 0,
+                information: 0,
+            };
             // SAFETY: the directory handle and output buffer remain live for this synchronous call.
             let status = unsafe {
                 NtQueryDirectoryFile(
@@ -397,24 +469,53 @@ impl Directory {
                 return Ok(());
             }
             if status < 0 || io_status.information > buffer.len() {
-                return Err(ScanError::new("directory_read_failed", "<directory>", format!("NtQueryDirectoryFile NTSTATUS=0x{:08x}", status as u32)));
+                return Err(ScanError::new(
+                    "directory_read_failed",
+                    "<directory>",
+                    format!("NtQueryDirectoryFile NTSTATUS=0x{:08x}", status as u32),
+                ));
             }
             let mut offset = 0usize;
             loop {
-                let end = offset.checked_add(size_of::<FullDirectoryInfo>()).ok_or_else(|| ScanError::new("directory_read_failed", "<directory>", "entry overflow"))?;
+                let end = offset
+                    .checked_add(size_of::<FullDirectoryInfo>())
+                    .ok_or_else(|| {
+                        ScanError::new("directory_read_failed", "<directory>", "entry overflow")
+                    })?;
                 if end > io_status.information {
-                    return Err(ScanError::new("directory_read_failed", "<directory>", "truncated directory entry"));
+                    return Err(ScanError::new(
+                        "directory_read_failed",
+                        "<directory>",
+                        "truncated directory entry",
+                    ));
                 }
                 // SAFETY: bounds above cover the fixed header; unaligned reads handle kernel packing.
-                let entry = unsafe { buffer.as_ptr().add(offset).cast::<FullDirectoryInfo>().read_unaligned() };
+                let entry = unsafe {
+                    buffer
+                        .as_ptr()
+                        .add(offset)
+                        .cast::<FullDirectoryInfo>()
+                        .read_unaligned()
+                };
                 let name_start = offset + offset_of!(FullDirectoryInfo, file_name);
                 let name_bytes = entry.file_name_length as usize;
-                if name_bytes % 2 != 0 || name_start.checked_add(name_bytes).is_none_or(|end| end > io_status.information) {
-                    return Err(ScanError::new("directory_read_failed", "<directory>", "invalid directory entry name"));
+                if !name_bytes.is_multiple_of(2)
+                    || name_start
+                        .checked_add(name_bytes)
+                        .is_none_or(|end| end > io_status.information)
+                {
+                    return Err(ScanError::new(
+                        "directory_read_failed",
+                        "<directory>",
+                        "invalid directory entry name",
+                    ));
                 }
                 // SAFETY: name bounds were checked above; this copies the UTF-16 code units.
                 let name = unsafe {
-                    OsString::from_wide(std::slice::from_raw_parts(buffer.as_ptr().add(name_start).cast::<u16>(), name_bytes / 2))
+                    OsString::from_wide(std::slice::from_raw_parts(
+                        buffer.as_ptr().add(name_start).cast::<u16>(),
+                        name_bytes / 2,
+                    ))
                 };
                 if name != "." && name != ".." {
                     visitor(DirectoryEntry {
@@ -426,27 +527,69 @@ impl Directory {
                 if entry.next_entry_offset == 0 {
                     break;
                 }
-                offset = offset.checked_add(entry.next_entry_offset as usize).ok_or_else(|| ScanError::new("directory_read_failed", "<directory>", "entry offset overflow"))?;
+                offset = offset
+                    .checked_add(entry.next_entry_offset as usize)
+                    .ok_or_else(|| {
+                        ScanError::new(
+                            "directory_read_failed",
+                            "<directory>",
+                            "entry offset overflow",
+                        )
+                    })?;
             }
         }
     }
 }
 
 fn identity(handle: Handle, path: &Path) -> Result<Identity, ScanError> {
-    let mut id = FileIdInfo { volume_serial_number: 0, file_id: [0; 16] };
-    let mut basic = BasicInfo { creation_time: 0, last_access_time: 0, last_write_time: 0, change_time: 0, attributes: 0 };
-    let mut standard = StandardInfo { allocation_size: 0, end_of_file: 0, number_of_links: 0, delete_pending: 0, directory: 0 };
+    let mut id = FileIdInfo {
+        volume_serial_number: 0,
+        file_id: [0; 16],
+    };
+    let mut basic = BasicInfo {
+        creation_time: 0,
+        last_access_time: 0,
+        last_write_time: 0,
+        change_time: 0,
+        attributes: 0,
+    };
+    let mut standard = StandardInfo {
+        allocation_size: 0,
+        end_of_file: 0,
+        number_of_links: 0,
+        delete_pending: 0,
+        directory: 0,
+    };
     // SAFETY: each output pointer uses the exact SDK type and class (FileIdInfo,
     // FileBasicInfo, FileStandardInfo) with a live disk-file handle.
     let valid = unsafe {
-        GetFileInformationByHandleEx(handle, 18, (&mut id as *mut FileIdInfo).cast(), size_of::<FileIdInfo>() as u32) != 0
-            && GetFileInformationByHandleEx(handle, 0, (&mut basic as *mut BasicInfo).cast(), size_of::<BasicInfo>() as u32) != 0
-            && GetFileInformationByHandleEx(handle, 1, (&mut standard as *mut StandardInfo).cast(), size_of::<StandardInfo>() as u32) != 0
+        GetFileInformationByHandleEx(
+            handle,
+            18,
+            (&mut id as *mut FileIdInfo).cast(),
+            size_of::<FileIdInfo>() as u32,
+        ) != 0
+            && GetFileInformationByHandleEx(
+                handle,
+                0,
+                (&mut basic as *mut BasicInfo).cast(),
+                size_of::<BasicInfo>() as u32,
+            ) != 0
+            && GetFileInformationByHandleEx(
+                handle,
+                1,
+                (&mut standard as *mut StandardInfo).cast(),
+                size_of::<StandardInfo>() as u32,
+            ) != 0
     };
     if !valid || standard.delete_pending != 0 || standard.end_of_file < 0 {
         // SAFETY: GetLastError has no preconditions and is called before other Win32 calls.
         let detail = unsafe { GetLastError() };
-        return Err(error("identity_failed", path, format!("object identity unavailable (Win32={detail})")));
+        return Err(error(
+            "identity_failed",
+            path,
+            format!("object identity unavailable (Win32={detail})"),
+        ));
     }
     Ok(Identity {
         volume_serial_number: id.volume_serial_number,
@@ -466,21 +609,38 @@ impl File {
         if self.identity(path)?.length > maximum {
             return Err(error("file_too_large", path, "file exceeds its byte limit"));
         }
-        let maximum = usize::try_from(maximum).map_err(|_| error("resource_limit", path, "file limit exceeds address space"))?;
+        let maximum = usize::try_from(maximum)
+            .map_err(|_| error("resource_limit", path, "file limit exceeds address space"))?;
         let mut result = Vec::with_capacity(maximum.min(64 * 1024));
         let mut buffer = [0u8; 64 * 1024];
         loop {
             let mut count = 0u32;
             // SAFETY: the file is synchronous and readable; the buffer is writable for the stated size.
-            let success = unsafe { ReadFile(self.handle.0, buffer.as_mut_ptr().cast(), buffer.len() as u32, &mut count, ptr::null_mut()) };
+            let success = unsafe {
+                ReadFile(
+                    self.handle.0,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as u32,
+                    &mut count,
+                    ptr::null_mut(),
+                )
+            };
             if success == 0 {
                 // SAFETY: called immediately after the failed ReadFile.
-                return Err(error("read_failed", path, format!("ReadFile Win32={}", unsafe { GetLastError() })));
+                return Err(error(
+                    "read_failed",
+                    path,
+                    format!("ReadFile Win32={}", unsafe { GetLastError() }),
+                ));
             }
             if count == 0 {
                 return Ok(result);
             }
-            if result.len().checked_add(count as usize).is_none_or(|length| length > maximum) {
+            if result
+                .len()
+                .checked_add(count as usize)
+                .is_none_or(|length| length > maximum)
+            {
                 return Err(error("file_too_large", path, "file exceeds its byte limit"));
             }
             result.extend_from_slice(&buffer[..count as usize]);
@@ -495,7 +655,8 @@ mod tests {
 
     #[test]
     fn opens_and_reads_through_directory_handles() {
-        let root = std::env::temp_dir().join(format!("projectsight-mvp-windows-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("projectsight-mvp-windows-{}", std::process::id()));
         if root.exists() {
             fs::remove_dir_all(&root).expect("remove stale test root");
         }
@@ -504,16 +665,23 @@ mod tests {
         fs::create_dir(root.join("nested")).expect("create nested fixture");
         let directory = Directory::open_root(&root).expect("open NTFS root");
         let mut entries = Vec::new();
-        directory.visit_entries(|entry| {
-            entries.push(entry.name);
-            Ok(())
-        }).expect("enumerate directory");
+        directory
+            .visit_entries(|entry| {
+                entries.push(entry.name);
+                Ok(())
+            })
+            .expect("enumerate directory");
         assert!(entries.contains(&OsString::from("hello.txt")));
         assert!(entries.contains(&OsString::from("nested")));
-        let file = directory.open_file(OsStr::new("hello.txt"), &root.join("hello.txt")).expect("open file");
+        let file = directory
+            .open_file(OsStr::new("hello.txt"), &root.join("hello.txt"))
+            .expect("open file");
         let before = file.identity(&root).expect("identity before read");
         assert_eq!(before.length, 12);
-        assert_eq!(file.read_to_end(12, &root).expect("read file"), b"hello\r\nworld");
+        assert_eq!(
+            file.read_to_end(12, &root).expect("read file"),
+            b"hello\r\nworld"
+        );
         assert_eq!(file.identity(&root).expect("identity after read"), before);
         assert!(file.read_to_end(11, &root).is_err());
         fs::remove_dir_all(root).expect("clean test root");

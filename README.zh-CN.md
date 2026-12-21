@@ -2,7 +2,7 @@
 
 - **用途:** 项目入口与现实状态
 - **范围:** 产品与阅读路径
-- **状态:** Confirmed 设计；T01 骨架开发中，未签收
+- **状态:** 0.1.0 Preview CLI 开发中；T01 骨架未签收
 - **相关文档:** [README.md](docs/README.md)、[AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md)、[README.md](README.md)
 - **同步更新:** [README.md](README.md)、[PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md)、[ROADMAP.md](docs/ROADMAP.md)
 
@@ -16,7 +16,21 @@ CLI 和 Desktop 共用配置、分析、存储和报告。项目访问受限；�
 
 ## 可用性
 
-T01 骨架提供无 GUI 的 CLI（Rust 1.95.0，`cargo run --locked -p projectsight-cli -- --version`）和离线[桌面开发构建](apps/desktop/README.md)。版本命令通过 SQLx 内存连接查询 Core 实际链接的 SQLite 版本，不创建数据库文件；两端均不扫描项目或生成报告。没有可安装发行版或性能基线。
+预览 CLI 已能扫描本地目录并生成真实 JSON 报告；离线[桌面开发构建](apps/desktop/README.md)仍是骨架，不是完整桌面工作流。没有正式发行版或性能基线。
+
+## 预览快速开始
+
+需要 Windows x64、NTFS 与 Rust 1.95.0：
+
+```powershell
+cargo run --locked -p projectsight-cli -- scan "D:\Projects\Example"
+cargo run --locked -p projectsight-cli -- scan "D:\Projects\Example" --json
+cargo run --locked -p projectsight-cli -- scan "D:\Projects\Example" --output "D:\Reports\example.json"
+```
+
+扫描器使用受限目录句柄，拒绝重解析点与多硬链接，排除敏感条目和生成目录，使用 `.gitignore` 规则，不执行被扫描项目。报告绝不覆盖既有文件。可用 `--max-files`、`--max-bytes`、`--max-file-bytes`、`--max-text-bytes`、`--max-depth`、`--max-findings`、`--max-line-length` 限制工作量。
+
+预览退出码：`0` 完整；`1` 不完整但生成报告；`2` 输入或参数错误；`3` 运行或输出失败。这不是尚未裁决的 AC-P03 通用 CLI 组合契约。其他平台在受限句柄后端实现前明确拒绝。限制和证据见 [MVP 说明](MVP_RELEASE_NOTES.md)。
 
 源码许可证、版权主体、安全报告渠道和发布身份待定，不继承其他产品的许可或关联。
 

@@ -75,7 +75,11 @@ pub struct ScanError {
 }
 
 impl ScanError {
-    pub fn new(code: impl Into<String>, path: impl Into<String>, message: impl Into<String>) -> Self {
+    pub fn new(
+        code: impl Into<String>,
+        path: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             code: code.into(),
             path: path.into(),
@@ -97,7 +101,11 @@ impl ScanError {
 
 impl fmt::Display for ScanError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{} ({}) at {}", self.message, self.code, self.path)
+        write!(
+            formatter,
+            "{} ({}) at {}",
+            self.message, self.code, self.path
+        )
     }
 }
 

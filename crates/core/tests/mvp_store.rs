@@ -2,14 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[path = "../src/mvp.rs"]
-mod mvp;
-#[path = "../src/report.rs"]
-mod report;
-#[path = "../src/store.rs"]
-mod store;
-
-use mvp::{MVP_SCHEMA_VERSION, MVP_TOOL_VERSION, ScanReport, ScanSummary};
+use projectsight_core::{MVP_SCHEMA_VERSION, MVP_TOOL_VERSION, ScanReport, ScanSummary, report, store};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
 

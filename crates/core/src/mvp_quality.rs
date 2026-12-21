@@ -60,10 +60,21 @@ mod tests {
     fn returns_ordered_measurements_at_exact_result_limit() {
         let lines = ["", "ab", " abc ", " ", "abcd", "ab"];
         assert_eq!(
-            measure_overlong_lines(lines, LineLengthUnit::UnicodeScalars, positive(2), positive(2)),
+            measure_overlong_lines(
+                lines,
+                LineLengthUnit::UnicodeScalars,
+                positive(2),
+                positive(2)
+            ),
             Ok(vec![
-                OverlongLine { line_number: 3, measured_length: 5 },
-                OverlongLine { line_number: 5, measured_length: 4 },
+                OverlongLine {
+                    line_number: 3,
+                    measured_length: 5
+                },
+                OverlongLine {
+                    line_number: 5,
+                    measured_length: 4
+                },
             ])
         );
     }
@@ -72,7 +83,12 @@ mod tests {
     fn exceeding_limit_returns_error_without_partial_results() {
         let lines = ["abc", "abcd"];
         assert_eq!(
-            measure_overlong_lines(lines, LineLengthUnit::UnicodeScalars, positive(2), positive(1)),
+            measure_overlong_lines(
+                lines,
+                LineLengthUnit::UnicodeScalars,
+                positive(2),
+                positive(1)
+            ),
             Err(OverlongLineError::ResultLimitExceeded)
         );
     }

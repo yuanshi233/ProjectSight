@@ -25,6 +25,7 @@ const DEFAULT_PRUNES: &[&str] = &["node_modules", "target", "dist", "build", ".v
 #[cfg(windows)]
 #[derive(Clone)]
 struct Matcher {
+    directory: PathBuf,
     matcher: Gitignore,
 }
 
@@ -35,8 +36,9 @@ struct Scanner<'a> {
     discovered: usize,
     ignore_files: usize,
     extensions: BTreeMap<String, (u64, u64)>,
-    read_bytes: u64,
     fatal: bool,
+    read_bytes: u64,
+    excluded_output: Option<PathBuf>,
 }
 
 /// Scans a local directory through the platform's restricted handles.
@@ -44,6 +46,15 @@ struct Scanner<'a> {
 /// Only the Windows restricted-handle backend is wired in this preview. Other
 /// platforms fail closed rather than falling back to ordinary filesystem APIs.
 pub fn scan_directory(root: &Path, options: &ScanOptions) -> Result<ScanReport, ScanError> {
+    scan_directory_with_output(root, options, None)
+}
+
+/// Scans while permanently excluding an explicitly selected report path.
+pub fn scan_directory_with_output(
+    root: &Path,
+    options: &ScanOptions,
+    output: Option<&Path>,
+) -> Result<ScanReport, ScanError> {
     if !root.is_absolute()
         || root
             .components()
@@ -52,7 +63,7 @@ pub fn scan_directory(root: &Path, options: &ScanOptions) -> Result<ScanReport, 
     {
         return Err(ScanError::new(
             "invalid_path",
-            display_path(root),
+            root.to_string_lossy(),
             "an absolute Unicode root without parent traversal is required",
         ));
     }
@@ -68,7 +79,7 @@ pub fn scan_directory(root: &Path, options: &ScanOptions) -> Result<ScanReport, 
         if value == 0 {
             return Err(ScanError::new(
                 "invalid_options",
-                display_path(root),
+                root.to_string_lossy(),
                 format!("{name} must be positive"),
             ));
         }
@@ -82,18 +93,22 @@ pub fn scan_directory(root: &Path, options: &ScanOptions) -> Result<ScanReport, 
     {
         return Err(ScanError::new(
             "invalid_options",
-            display_path(root),
+            root.to_string_lossy(),
             "preview limits exceed the configured safety ceiling",
         ));
     }
-    scan_platform(root, options)
+    scan_platform(root, options, output)
 }
 
 #[cfg(not(windows))]
-fn scan_platform(root: &Path, _options: &ScanOptions) -> Result<ScanReport, ScanError> {
+fn scan_platform(
+    root: &Path,
+    _options: &ScanOptions,
+    _output: Option<&Path>,
+) -> Result<ScanReport, ScanError> {
     Err(ScanError::new(
         "unsupported_platform",
-        display_path(root),
+        root.to_string_lossy(),
         "the preview has no restricted-handle backend on this platform; ordinary opens are forbidden",
     ))
 }
@@ -112,19 +127,26 @@ fn empty_report() -> ScanReport {
 }
 
 #[cfg(windows)]
-fn scan_platform(root: &Path, options: &ScanOptions) -> Result<ScanReport, ScanError> {
+fn scan_platform(
+    root: &Path,
+    options: &ScanOptions,
+    output: Option<&Path>,
+) -> Result<ScanReport, ScanError> {
     let directory = Directory::open_root(root)?;
     directory
         .identity()
-        .map_err(|error| ScanError::new(error.code, display_path(root), error.message))?;
+        .map_err(|error| ScanError::new(error.code, root.to_string_lossy(), error.message))?;
     let mut scanner = Scanner {
         options,
         report: empty_report(),
         discovered: 0,
         ignore_files: 0,
         extensions: BTreeMap::new(),
-        read_bytes: 0,
         fatal: false,
+        read_bytes: 0,
+        excluded_output: output
+            .filter(|path| path.starts_with(root))
+            .map(Path::to_path_buf),
     };
     scanner.report.summary.directories = 1;
     scanner.visit(directory, root.to_path_buf(), Vec::new(), 0);
@@ -196,7 +218,12 @@ impl Scanner<'_> {
     }
     fn ignored(&self, matchers: &[Matcher], path: &Path, directory: bool) -> bool {
         for layer in matchers.iter().rev() {
-            match layer.matcher.matched(path, directory) {
+            match layer.matcher.matched(
+                layer
+                    .directory
+                    .join(path.strip_prefix(&layer.directory).unwrap_or(path)),
+                directory,
+            ) {
                 Match::Ignore(_) => return true,
                 Match::Whitelist(_) => return false,
                 Match::None => {}
@@ -204,16 +231,20 @@ impl Scanner<'_> {
         }
         false
     }
-    fn reserve_read(&mut self, path: &Path, bytes: u64) -> bool {
-        match self.read_bytes.checked_add(bytes) {
-            Some(total) if total <= self.options.max_bytes => {
-                self.read_bytes = total;
-                true
+    fn reserve_read(&mut self, path: &Path, bytes: u64, source_file: bool) -> bool {
+        let Some(total) = self.read_bytes.checked_add(bytes) else {
+            self.limit(path, "cumulative byte budget overflow");
+            return false;
+        };
+        if total <= self.options.max_bytes {
+            self.read_bytes = total;
+            if source_file {
+                self.report.summary.bytes += bytes;
             }
-            _ => {
-                self.limit(path, "cumulative byte budget exceeded");
-                false
-            }
+            true
+        } else {
+            self.limit(path, "cumulative byte budget exceeded");
+            false
         }
     }
     fn compile_ignore(&mut self, path: &Path, bytes: Vec<u8>) -> Option<Matcher> {
@@ -262,56 +293,16 @@ impl Scanner<'_> {
             }
         }
         match builder.build() {
-            Ok(matcher) => Some(Matcher { matcher }),
+            Ok(matcher) => Some(Matcher {
+                directory: path.parent().unwrap_or(path).to_path_buf(),
+                matcher,
+            }),
             Err(error) => {
                 self.error(
                     "invalid_ignore",
                     path,
                     format!("complete matcher rejected: {error}"),
                 );
-                None
-            }
-        }
-    }
-    fn read_ignore(&mut self, directory: &Directory, path: &Path) -> Option<Matcher> {
-        let result = directory
-            .open_file(OsStr::new(".gitignore"), path)
-            .and_then(|file| {
-                let before = file.identity(path)?;
-                if before.links != 1 {
-                    return Err(ScanError::new(
-                        "multiple_links",
-                        display_path(path),
-                        "multiple hard links rejected",
-                    ));
-                }
-                if before.length > MAX_IGNORE_BYTES {
-                    return Err(ScanError::new(
-                        "ignore_limit",
-                        display_path(path),
-                        "ignore file exceeds its byte budget; directory pruned",
-                    ));
-                }
-                let bytes = file.read_to_end(MAX_IGNORE_BYTES, path)?;
-                let after = file.identity(path)?;
-                if before != after {
-                    return Err(ScanError::new(
-                        "source_changed",
-                        display_path(path),
-                        "ignore file changed while reading",
-                    ));
-                }
-                Ok(bytes)
-            });
-        match result {
-            Ok(bytes) => {
-                if !self.reserve_read(path, bytes.len() as u64) {
-                    return None;
-                }
-                self.compile_ignore(path, bytes)
-            }
-            Err(error) => {
-                self.error(error.code, path, error.message);
                 None
             }
         }
@@ -326,14 +317,19 @@ impl Scanner<'_> {
         if self.fatal {
             return;
         }
-        if depth > self.options.max_depth {
+        if depth >= self.options.max_depth {
             self.error(
                 "depth_limit",
                 &path,
-                "maximum directory depth exceeded; directory pruned",
+                "maximum directory depth reached; directory pruned",
             );
             return;
         }
+        if let Err(error) = directory.identity() {
+            self.error(error.code, &path, error.message);
+            return;
+        }
+        let mut local_matcher = None;
         let mut entries = Vec::new();
         let result = directory.visit_entries(|entry| {
             entries.push(entry);
@@ -344,38 +340,73 @@ impl Scanner<'_> {
             return;
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        if entries
-            .iter()
-            .any(|entry| entry.name == OsStr::new(".gitignore"))
-        {
-            let file_path = path.join(".gitignore");
-            match self.read_ignore(&directory, &file_path) {
-                Some(matcher) => matchers.push(matcher),
-                None if self.fatal => return,
-                None => {
-                    self.skip(
-                        &path,
-                        "ignore file could not be compiled completely; descendants pruned",
-                    );
-                    return;
+        for entry in &entries {
+            if self.fatal {
+                break;
+            }
+            if !self.discover(&path.join(&entry.name)) {
+                break;
+            }
+            if entry.name == OsStr::new(".gitignore")
+                && !entry.is_directory
+                && !entry.is_reparse_point
+                && !sensitive(&entry.name)
+            {
+                let file_path = path.join(&entry.name);
+                let ignore_result = directory
+                    .open_file(&entry.name, &file_path)
+                    .and_then(|file| {
+                        let before = file.identity(&file_path)?;
+                        if before.links != 1 {
+                            return Err(ScanError::new(
+                                "multiple_links",
+                                file_path.to_string_lossy(),
+                                "ignore file has multiple hard links",
+                            ));
+                        }
+                        let bytes = file.read_to_end(MAX_IGNORE_BYTES, &file_path)?;
+                        if file.identity(&file_path)? != before {
+                            return Err(ScanError::new(
+                                "source_changed",
+                                file_path.to_string_lossy(),
+                                "ignore file changed while reading",
+                            ));
+                        }
+                        Ok(bytes)
+                    });
+                match ignore_result {
+                    Ok(bytes) => {
+                        if !self.reserve_read(&file_path, bytes.len() as u64, false) {
+                            break;
+                        }
+                        local_matcher = self.compile_ignore(&file_path, bytes);
+                    }
+                    Err(error) => self.error(error.code, &file_path, error.message),
                 }
             }
         }
-        if directory.identity().is_err() {
-            self.error(
-                "directory_identity",
+        if entries
+            .iter()
+            .any(|entry| entry.name == OsStr::new(".gitignore"))
+            && local_matcher.is_none()
+        {
+            self.skip(
                 &path,
-                "directory identity unavailable; directory pruned",
+                "ignore file could not be compiled completely; descendants pruned",
             );
             return;
+        }
+        if let Some(matcher) = local_matcher {
+            matchers.push(matcher);
         }
         for entry in entries {
             if self.fatal {
                 break;
             }
             let child = path.join(&entry.name);
-            if !self.discover(&child) {
-                break;
+            if self.excluded_output.as_deref() == Some(child.as_path()) {
+                self.skip(&child, "explicit report output excluded");
+                continue;
             }
             if entry.is_reparse_point {
                 self.error(
@@ -442,14 +473,10 @@ impl Scanner<'_> {
             return;
         }
         if before.length > self.options.max_file_bytes {
-            self.error(
-                "file_limit",
-                path,
-                "file exceeds max_file_bytes; content not read",
-            );
+            self.skip(path, "file exceeds max_file_bytes; content not read");
             return;
         }
-        if !self.reserve_read(path, before.length) {
+        if !self.reserve_read(path, before.length, true) {
             return;
         }
         let bytes = match file.read_to_end(self.options.max_file_bytes, path) {
@@ -476,7 +503,6 @@ impl Scanner<'_> {
             return;
         }
         self.report.summary.files += 1;
-        self.report.summary.bytes += bytes.len() as u64;
         let extension = Path::new(name)
             .extension()
             .and_then(OsStr::to_str)
@@ -486,8 +512,8 @@ impl Scanner<'_> {
         stat.0 += 1;
         stat.1 += bytes.len() as u64;
         if bytes.len() as u64 > self.options.max_text_bytes {
-            self.error(
-                "text_limit",
+            self.report.summary.binary_files += 1;
+            self.skip(
                 path,
                 "text exceeds max_text_bytes; lines/findings unavailable",
             );
@@ -499,15 +525,7 @@ impl Scanner<'_> {
         };
         self.report.summary.text_files += 1;
         let threshold = NonZeroUsize::new(self.options.max_line_length).expect("validated options");
-        let remaining = self.options.max_findings - self.report.findings.len();
-        let Some(limit) = NonZeroUsize::new(remaining) else {
-            self.error(
-                "finding_limit",
-                path,
-                "finding budget exhausted; further findings are not published",
-            );
-            return;
-        };
+        let limit = NonZeroUsize::new(self.options.max_findings).expect("validated options");
         match measure_overlong_lines(
             physical_lines(&text),
             LineLengthUnit::UnicodeScalars,
@@ -547,6 +565,11 @@ fn decode(bytes: &[u8]) -> Option<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
         return std::str::from_utf8(rest).ok().map(str::to_owned);
     }
+    let little_endian = bytes.starts_with(&[0xff, 0xfe]);
+    let big_endian = bytes.starts_with(&[0xfe, 0xff]);
+    if (little_endian || big_endian) && !(bytes.len() - 2).is_multiple_of(2) {
+        return None;
+    }
     let (units, odd) = if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
         (rest, true)
     } else if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
@@ -554,12 +577,7 @@ fn decode(bytes: &[u8]) -> Option<String> {
     } else {
         (bytes, true)
     };
-    if (bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]))
-        && units.len() % 2 != 0
-    {
-        return None;
-    }
-    let decoded = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+    let decoded = if little_endian || big_endian {
         let words = units.chunks_exact(2).map(|pair| {
             if odd {
                 u16::from_le_bytes([pair[0], pair[1]])
@@ -587,5 +605,47 @@ fn decode(bytes: &[u8]) -> Option<String> {
         None
     } else {
         Some(decoded)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn utf8_even_length_and_utf16_odd_length_are_distinguished() {
+        assert_eq!(decode(b"ab").as_deref(), Some("ab"));
+        assert!(decode(&[0xff, 0xfe, b'a']).is_none());
+    }
+
+    #[test]
+    fn scan_respects_sensitive_and_output_boundaries() {
+        let root =
+            std::env::temp_dir().join(format!("projectsight-scan-test-{}", std::process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).unwrap();
+        }
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("visible.txt"), "ok\n").unwrap();
+        fs::write(root.join("ignored.txt"), "ignored\n").unwrap();
+        fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+        fs::write(root.join(".env"), "must-not-read\n").unwrap();
+        let report = scan_directory_with_output(
+            &root,
+            &ScanOptions::default(),
+            Some(&root.join("report.json")),
+        )
+        .unwrap();
+        assert!(report.summary.complete, "{:?}", report.errors);
+        assert_eq!(report.summary.files, 2);
+        assert!(report.findings.is_empty());
+        assert!(
+            !report
+                .errors
+                .iter()
+                .any(|error| error.path.contains(".env"))
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

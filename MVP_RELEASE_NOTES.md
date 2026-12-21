@@ -1,8 +1,8 @@
 # ProjectSight 0.1.0 Preview
 
-- **用途:** 记录内部预览的实际能力和限制
+- **用途:** 记录公开 0.1.0 预览的能力、限制与验证状态
 - **范围:** Windows 桌面与 Windows/Linux CLI/Core 开发预览、JSON 报告、重复分析、预览历史与报告对比
-- **状态:** 开发预览；T01–T12 待正式验收，公开发行待授权
+- **状态:** 所有者授权的未签名公开预览；T01–T12 待正式验收，PD-01/PD-02 正式决定仍 BLOCKED
 - **相关文档:** [快速开始](README.md)、[安全边界](docs/SECURITY_MODEL.md)
 - **同步更新:** [README.zh-CN.md](README.zh-CN.md)、[变更记录](docs/CHANGELOG.md)
 
@@ -17,7 +17,7 @@
 - Windows 桌面预览支持目录选择、真实进度、取消、结果详情、重复文件分组、SQLite 历史和同项目报告对比，以及当前报告或历史报告的 JSON 导出。Linux 桌面预览支持选择目录、扫描、重复分析和当前报告导出；Linux 受限 SQLite 历史存储与对比尚未实现。
 - 预览 SQLite 使用 schema v2。v1 历史在首次写入前即可读取，写入时原位迁移并补入可为空的不透明项目对象键，不保存项目路径。桌面历史读写经受限 NTFS 父目录句柄、唯一暂存库、实际句柄身份核验、完整性检查和原子发布完成。较新版本的数据库会被拒绝并保留原数据。CLI 默认不写数据库。
 - 报告对比仅在两侧属于同一项目、schema/工具/模式一致、完整且覆盖一致时判定新增、持续、解决与严重度变化；不可比时明确返回原因，不把缺失问题误报为已解决。
-- Tauri 打包配置已启用：Windows 目标为当前用户 NSIS 安装器且禁止降级，Linux 目标为 deb，`.github/workflows/product-bootstrap.yml` 加入对应构建步骤。当前交付验证限于未签名 Windows 内部预览构建。
+- Tauri 打包配置已启用：Windows 目标为当前用户 NSIS 安装器且禁止降级，Linux 目标为 deb，`.github/workflows/product-bootstrap.yml` 加入对应构建步骤。当前交付验证限于未签名 Windows 10 预览构建。
 
 ## 限制与未验收范围
 
@@ -28,7 +28,7 @@
 - 仅显式选择的项目根被扫描；网络路径、设备路径、ADS、非 Unicode 路径和重解析对象拒绝。
 - AI、PDF、SARIF 与正式增量分析未接入。
 - 预览退出码和报告 schema `projectsight.scan.preview.v1` 不冻结 AC-P01–AC-P05 或正式 CLI/数据契约；新增的 `duplicates` 是该预览 schema 的可选兼容扩展。SQLite schema v2 是桌面预览内部存储版本，不等同 T02 正式数据库契约。
-- Windows NSIS 产物未签名，没有正式发布者、版权主体、许可证或发布批准；PD-01/PD-02 仍为 BLOCKED，预览包不得视为授权公开发行或正式候选。
+- 经项目所有者明确授权，`v0.1.0-preview` 以未签名 GitHub Pre-release 和公开仓库形式提供。产物没有正式签名身份、第一方许可证或版权主体结论，不是稳定发行版或正式候选。公开可见性不授予 ProjectSight 源码复用权，PD-01/PD-02 正式决定仍为 BLOCKED。
 
 ## 构建与运行
 
@@ -40,7 +40,7 @@ target\release\projectsight.exe analyze "D:\Projects\Example" --format json --ou
 
 报告父目录必须存在，目标不能已存在。`--json` 将报告写 stdout；`--output` 写指定文件。完整扫描返回 0，不完整报告返回 1，输入错误返回 2，运行或输出失败返回 3。
 
-Windows 内部预览安装包在 `apps/desktop` 执行 `npm run build` 后运行 `npm run tauri -- build --bundles nsis` 生成。安装包只可安装在当前用户目录，不能作为已签名的发布包；验证时需另行记录安装、GUI 启动、重复分析、历史对比、卸载及数据保留结果。
+Windows 预览安装包在 `apps/desktop` 执行 `npm run build` 后运行 `npm run tauri -- build --bundles nsis` 生成。安装包只可安装在当前用户目录，不能作为已签名的稳定版；验证时需另行记录安装、GUI 启动、重复分析、历史对比、卸载及数据保留结果。
 
 `--max-depth` 以根目录为 0，扫描指定深度内的目录及其直属文件。发现超限且未被排除的子目录时，报告标记为不完整。
 
@@ -50,4 +50,4 @@ Finding、错误位置和跳过说明使用项目相对路径。Windows 分隔�
 
 ## 证据
 
-开发验证记录见 [PREVIEW_VERIFICATION.md](docs/evidence/PREVIEW_VERIFICATION.md)。本轮实际命令日志、UIA 文本记录、导出报告与最终产物位于被忽略的 `target/desktop-preview-verification/`；最终安装包与 CLI 压缩包位于 `target/desktop-preview-verification/final-artifacts/`，同目录提供 `SHA256SUMS.txt`。这些证据只证明 Windows 10 开发验证与 WSL Ubuntu 26.04.1 开发检查，不代表非作者人工审批、Windows 11/Ubuntu 24.04 原生签收或正式发行授权。包内未包含 LICENSE，因为 PD-01 尚未裁决。
+开发验证记录见 [PREVIEW_VERIFICATION.md](docs/evidence/PREVIEW_VERIFICATION.md)。本轮实际命令日志、UIA 文本记录、导出报告与最终产物位于被忽略的 `target/desktop-preview-verification/`；最终安装包与 CLI 压缩包位于 `target/desktop-preview-verification/final-artifacts/`，同目录提供 `SHA256SUMS.txt` 和 `THIRD_PARTY_NOTICES.txt`，后者也随 GitHub Release 附件提供。这些证据只证明 Windows 10 开发验证与 WSL Ubuntu 26.04.1 开发检查，不代表非作者人工审批、Windows 11/Ubuntu 24.04 原生签收或正式发行签收。仓库未包含第一方 `LICENSE`，因为 PD-01 尚未裁决。

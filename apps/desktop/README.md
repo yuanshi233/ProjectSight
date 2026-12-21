@@ -33,7 +33,7 @@ cargo +1.95.0 run --locked -p projectsight-desktop
 
 Cargo 直接嵌入前一步的 `apps/desktop/dist`；修改 Web 后需重新构建，不能使用旧产物作为验证证据。直接运行桌面可执行文件不需要 Tauri CLI、开发服务器或安装包。Windows x64 需要 MSVC C++ Build Tools、Windows SDK 和 WebView2 Runtime；Ubuntu 24.04 x64 需要 C 工具链、`pkg-config`、`libwebkit2gtk-4.1-dev`（带 GTK 3、libsoup 3 开发依赖）和 `libxdo-dev`，启动需图形会话。参见 [Tauri 2 平台先决条件](https://v2.tauri.app/start/prerequisites/)。
 
-构建内部预览包时，在 `apps/desktop` 先执行 `npm run build`，再执行 `npm run tauri -- build`。Windows 平台配置只产出当前用户 NSIS 安装器并禁止降级；Linux 平台配置目标为 deb，但当前 Linux 桌面历史存储尚未完成，且本仓库尚未在 Ubuntu 24.04 原生环境验证该包。产物位于仓库根 `target/release/bundle/`。没有许可证、版权主体、发布者或签名身份时只可作为未签名内部预览，不得作为正式候选或对外发布。
+构建预览包时，在 `apps/desktop` 先执行 `npm run build`，再执行 `npm run tauri -- build`。Windows 平台配置只产出当前用户 NSIS 安装器并禁止降级；Linux 平台配置目标为 deb，但当前 Linux 桌面历史存储尚未完成，且本仓库尚未在 Ubuntu 24.04 原生环境验证该包。产物位于仓库根 `target/release/bundle/`。未签名 `v0.1.0-preview` 已按项目所有者明确授权作为公开 GitHub Pre-release 提供；它没有正式签名身份或第一方许可证，不得称为稳定版或正式候选。
 
 ## 使用桌面预览
 

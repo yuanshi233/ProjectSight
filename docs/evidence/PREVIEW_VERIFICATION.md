@@ -39,10 +39,11 @@
 | `ProjectSight_0.1.0_x64-setup.exe` | 3,362,544 B | `9e6f98968a403660fb2e120bb151187ad324dd4aa146d3a190b0070c9534a3aa` |
 | `ProjectSight_0.1.0_windows-x64-portable.exe` | 13,136,384 B | `a42db71f2608aac31bc951b4e45700e0cd7c075925c5345af49c223cf1b08f63` |
 | `projectsight-cli.exe` | 5,001,728 B | `8fa10fc446cea489c1234c664ea39aac46e3866fcff8df61d3aad1ba23c7e4e2` |
-| `ProjectSight-cli-0.1.0-windows-x64-internal-preview.zip` | 2,161,932 B | `87c36adac0f8e1ff2cce41c5c162100367913eef0e0ad38e36bb0efc04413988` |
+| `ProjectSight-cli-0.1.0-windows-x64-internal-preview.zip` | 2,234,419 B | `643abc325f56bc2469670a540778a6889c3faa70403a332a9a95f84a88d14b8e` |
 | `example-analyze-report.json` | 1,907 B | `fc9855a2c113b0ac343127dec1effe6865200ce636e1f8b8dea6146e11c4d4f0` |
+| `THIRD_PARTY_NOTICES.txt` | 773,384 B | `0ab866c3125bc88d9343f59b3f56c12fe87df805bcb9e5dbc03d1fe894bab0e0` |
 
-同目录的 `SHA256SUMS.txt` 覆盖上述文件及随附文档，已逐项复核 9/9；ZIP 解包后的 CLI 哈希与独立可执行文件一致。安装包、便携可执行文件、CLI 与 ZIP 均为未签名内部开发预览，不构成正式候选或公开发行授权。
+同目录的 `SHA256SUMS.txt` 覆盖上述文件及随附文档，已逐项复核 10/10；ZIP 解包后的 CLI 哈希与独立可执行文件一致。安装包、便携可执行文件、CLI 与 ZIP 均为未签名公开预览，不构成正式候选、稳定版或第一方源码复用授权。
 
 ## 未完成与阻塞
 

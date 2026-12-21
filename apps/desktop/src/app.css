@@ -77,10 +77,15 @@ button.primary:not(:disabled):hover { filter: brightness(.9); }
 .records li:last-child { border-bottom: 0; }
 .records summary .pill { margin-inline-start: .65rem; }
 .records details p { margin: .55rem 0 0; }
+.duplicates summary { display: flex; flex-wrap: wrap; gap: .55rem; align-items: center; }
+.duplicates ul { margin: .5rem 0 0; padding-inline-start: 1.2rem; }
 .history li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: .65rem; }
+.record-actions { display: flex; gap: .4rem; flex-wrap: wrap; justify-content: flex-end; }
+.check-row { display: flex; align-items: center; gap: .5rem; }
 .table-scroll { overflow: auto; max-height: 18rem; }
 table { width: 100%; border-collapse: collapse; text-align: start; }
 th, td { text-align: start; padding: .45rem .5rem; border-bottom: 1px solid var(--border); }
 thead { background: var(--surface); position: sticky; top: 0; }
 tbody th { font-weight: 500; }
 @media (max-width: 740px) { .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .history li { grid-template-columns: minmax(0, 1fr); } .record-actions { justify-content: flex-start; } }

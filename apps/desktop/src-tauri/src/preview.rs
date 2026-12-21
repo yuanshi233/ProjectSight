@@ -3,7 +3,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use projectsight_core::{ScanError, ScanOptions, ScanReport, ScanSummary, report, scan, store};
+use projectsight_core::{
+    ScanError, ScanOptions, ScanReport, ScanSummary, history_diff, history_diff::ReportDiff,
+    report, scan, store,
+};
 use rfd::{AsyncFileDialog, AsyncMessageDialog, MessageButtons, MessageDialogResult};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State, WebviewWindow, Window, WindowEvent, ipc::Channel};
@@ -29,11 +32,14 @@ impl PreviewError {
         let message = match error.code.as_str() {
             "scan_cancelled" => "扫描已取消。",
             "unsupported_platform" | "unsupported_filesystem" => {
-                "当前预览仅支持 Windows 本地 NTFS 文件夹。"
+                "当前预览仅支持本地 NTFS（Windows）或本地 ext4（Linux）文件夹。"
             }
             "project_overlaps_app_data" => "项目文件夹不能与 ProjectSight 应用数据目录重叠。",
             "project_root_changed" => "项目文件夹已被替换。请重新选择项目文件夹。",
             "app_data_unavailable" => "无法验证应用数据目录。请检查目录权限和文件系统后重新启动。",
+            "analysis_incomplete" => "项目扫描不完整，无法发布重复文件分析。",
+            "duplicate_verification_failed" => "精确重复文件复核失败，结果未发布。",
+            "resource_limit" => "扫描或重复文件复核超过资源预算，结果未发布。",
             _ => "无法在当前预览的受限访问范围内扫描此文件夹。请检查目录、权限和文件系统。",
         };
         Self::new(error.code, message)
@@ -69,7 +75,7 @@ impl PreviewError {
         let message = match error.code.as_str() {
             "report_exists" | "report_is_symlink" => "目标已存在。请选择一个新文件名。",
             "report_publish_failed" => {
-                "无法发布报告。请选择支持硬链接的本地 NTFS 目录，并检查权限和空间。"
+                "无法发布报告。请选择受支持的本地 NTFS 或 ext4 目录，并检查权限和空间。"
             }
             _ => "报告未写入。请检查目标文件夹的权限和磁盘空间。",
         };
@@ -169,7 +175,7 @@ impl PreviewState {
         let database = self.data_dir.join("scan-preview.sqlite3");
         store::validate_desktop_database(&database).map_err(|error| {
             let message = if error.code == "unsupported_platform" {
-                "当前预览仅在 Windows 本地 NTFS 上提供扫描历史。"
+                "当前平台尚未提供受限历史存储；当前报告、重复分析和 JSON 导出仍可使用。"
             } else {
                 "无法验证应用数据目录或历史文件。请检查目录和文件权限。"
             };
@@ -228,6 +234,7 @@ pub(crate) struct ScanOutcome {
 struct HistoryEntry {
     id: String,
     created_at: String,
+    project_key: Option<String>,
     summary: ScanSummary,
 }
 
@@ -270,12 +277,6 @@ pub(crate) async fn choose_preview_project(
     state: State<'_, PreviewState>,
 ) -> Result<Option<ProjectSelection>> {
     let _work = state.begin(window.app_handle(), Activity::Dialog)?;
-    if !cfg!(windows) {
-        return Err(PreviewError::new(
-            "unsupported_platform",
-            "当前预览仅支持 Windows 本地 NTFS。",
-        ));
-    }
     let Some(folder) = AsyncFileDialog::new()
         .set_title("选择用于只读扫描的项目文件夹")
         .set_parent(&window)
@@ -313,6 +314,24 @@ pub(crate) async fn start_preview_scan(
     state: State<'_, PreviewState>,
     progress: Channel<Progress>,
 ) -> Result<ScanOutcome> {
+    start_preview_operation(window, state, progress, false).await
+}
+
+#[tauri::command]
+pub(crate) async fn start_preview_duplicate_analysis(
+    window: WebviewWindow,
+    state: State<'_, PreviewState>,
+    progress: Channel<Progress>,
+) -> Result<ScanOutcome> {
+    start_preview_operation(window, state, progress, true).await
+}
+
+async fn start_preview_operation(
+    window: WebviewWindow,
+    state: State<'_, PreviewState>,
+    progress: Channel<Progress>,
+    analyze_duplicates: bool,
+) -> Result<ScanOutcome> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let work = state.begin(window.app_handle(), Activity::Scanning(cancelled.clone()))?;
     let project = state
@@ -320,7 +339,7 @@ pub(crate) async fn start_preview_scan(
         .project
         .clone()
         .ok_or_else(|| PreviewError::new("project_required", "请先选择项目文件夹。"))?;
-    background(move || run_scan(work, &project, &cancelled, &progress)).await
+    background(move || run_scan(work, &project, &cancelled, &progress, analyze_duplicates)).await
 }
 
 fn run_scan(
@@ -328,6 +347,7 @@ fn run_scan(
     project: &scan::PreviewProject,
     cancelled: &AtomicBool,
     progress: &Channel<Progress>,
+    analyze_duplicates: bool,
 ) -> Result<ScanOutcome> {
     let mut last_update: Option<Instant> = None;
     let publish_progress = |snapshot: scan::ScanProgress| {
@@ -342,14 +362,26 @@ fn run_scan(
             });
         }
     };
-    let report = scan::scan_selected_preview_project_observed(
-        project,
-        &work.state.data_dir,
-        &ScanOptions::default(),
-        cancelled,
-        publish_progress,
-    )
-    .map_err(PreviewError::scan)?;
+    let report = if analyze_duplicates {
+        scan::analyze_selected_preview_project_observed(
+            project,
+            &work.state.data_dir,
+            &ScanOptions::default(),
+            cancelled,
+            publish_progress,
+        )
+        .map_err(PreviewError::scan)?
+        .report
+    } else {
+        scan::scan_selected_preview_project_observed(
+            project,
+            &work.state.data_dir,
+            &ScanOptions::default(),
+            cancelled,
+            publish_progress,
+        )
+        .map_err(PreviewError::scan)?
+    };
     work.state.session().begin_publishing()?;
     let _ = progress.send(Progress {
         files: report.summary.files,
@@ -360,8 +392,13 @@ fn run_scan(
     let saved = scan::validate_selected_preview_project(project, &work.state.data_dir)
         .map_err(PreviewError::scan)
         .and_then(|()| {
-            store::append_desktop_scan_report(work.state.checked_database()?, &report)
-                .map_err(PreviewError::storage)
+            let project_key = project.storage_key();
+            store::append_desktop_scan_report_for_project(
+                work.state.checked_database()?,
+                &report,
+                Some(&project_key),
+            )
+            .map_err(PreviewError::storage)
         });
     work.state.session().report = Some(Arc::new(report.clone()));
     Ok(ScanOutcome {
@@ -399,6 +436,7 @@ pub(crate) async fn list_preview_history(
             .map(|entry| HistoryEntry {
                 id: entry.id.to_string(),
                 created_at: entry.created_at,
+                project_key: entry.project_key,
                 summary: entry.summary,
             })
             .collect();
@@ -421,6 +459,38 @@ pub(crate) async fn load_preview_report(
     background(move || {
         store::load_desktop_scan_report(work.state.checked_database()?, id)
             .map_err(PreviewError::storage)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn compare_preview_reports(
+    window: WebviewWindow,
+    state: State<'_, PreviewState>,
+    previous_id: String,
+    current_id: String,
+    same_project_confirmed: bool,
+) -> Result<ReportDiff> {
+    let previous_id = record_id(&previous_id)?;
+    let current_id = record_id(&current_id)?;
+    let work = state.begin(window.app_handle(), Activity::Background)?;
+    background(move || {
+        let database = work.state.checked_database()?;
+        let (previous, previous_key) =
+            store::load_desktop_scan_report_with_project(&database, previous_id)
+                .map_err(PreviewError::storage)?;
+        let (current, current_key) =
+            store::load_desktop_scan_report_with_project(&database, current_id)
+                .map_err(PreviewError::storage)?;
+        let same_project = match (previous_key.as_deref(), current_key.as_deref()) {
+            (Some(previous), Some(current)) => previous == current,
+            _ => same_project_confirmed,
+        };
+        Ok(history_diff::diff_scan_reports(
+            &previous,
+            &current,
+            same_project,
+        ))
     })
     .await
 }

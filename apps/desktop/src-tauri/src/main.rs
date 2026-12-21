@@ -9,9 +9,11 @@ fn main() -> tauri::Result<()> {
         .invoke_handler(tauri::generate_handler![
             preview::choose_preview_project,
             preview::start_preview_scan,
+            preview::start_preview_duplicate_analysis,
             preview::cancel_preview_scan,
             preview::list_preview_history,
             preview::load_preview_report,
+            preview::compare_preview_reports,
             preview::export_preview_report
         ])
         .setup(|app| {
@@ -25,6 +27,9 @@ fn main() -> tauri::Result<()> {
                     .set_description(MESSAGE)
                     .show();
                 return Err(std::io::Error::other(MESSAGE).into());
+            }
+            if !cfg!(windows) {
+                std::fs::create_dir_all(&data_dir)?;
             }
             app.manage(preview::PreviewState::new(data_dir));
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())

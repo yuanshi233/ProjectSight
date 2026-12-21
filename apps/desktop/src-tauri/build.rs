@@ -3,9 +3,11 @@ fn main() {
     let commands = &[
         "choose_preview_project",
         "start_preview_scan",
+        "start_preview_duplicate_analysis",
         "cancel_preview_scan",
         "list_preview_history",
         "load_preview_report",
+        "compare_preview_reports",
         "export_preview_report",
     ];
     let manifest = tauri_build::AppManifest::new().commands(commands);

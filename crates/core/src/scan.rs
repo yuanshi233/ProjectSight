@@ -484,10 +484,10 @@ impl Scanner<'_> {
             }
             Ok(())
         });
-        if let Err(error) = result {
-            if error.code != "scan_stopped" {
-                self.error(error.code, &path, error.message);
-            }
+        if let Err(error) = result
+            && error.code != "scan_stopped"
+        {
+            self.error(error.code, &path, error.message);
         }
     }
     fn file(&mut self, directory: &Directory, name: &OsStr, path: &Path) {

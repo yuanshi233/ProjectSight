@@ -102,6 +102,9 @@ jobs:
         run: npm run build
       - name: Lint desktop
         run: cargo clippy --locked -p projectsight-desktop --all-targets -- -D warnings
+      - name: Test Windows Core and CLI
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p projectsight-core -p projectsight-cli
       - name: Build native desktop executable (does not prove a GUI launch)
         run: cargo build --locked -p projectsight-desktop
 
